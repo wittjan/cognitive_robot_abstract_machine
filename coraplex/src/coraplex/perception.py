@@ -867,6 +867,84 @@ class SeatPerceptionTask(WorldWritingPerceptionTask):
         return ObservationStateValue.TRUE
 
 
+@dataclass(eq=False, repr=False, kw_only=True)
+class HumanPerceptionTask(WorldWritingPerceptionTask):
+    """
+    Perception that adds a human to the world for every person seen in :attr:`region`
+    who stands farther than :attr:`human_matching_distance` from every human the world
+    holds.
+
+    Seeing no one makes the node observe ``FALSE``, which fails it, so a surrounding
+    :class:`~cramph.composites.TryInOrder` can go and look somewhere else.
+    """
+
+    region: VolumetricBoundingBox
+    """
+    Where to look for people.
+    """
+
+    robot: AbstractRobot
+    """
+    The robot whose camera looks.
+    """
+
+    human_matching_distance: float = 0.5
+    """
+    Distance in meters along the floor from a human of the world below which a person
+    seen is that human.
+    """
+
+    perception_source: PerceptionInterface | None = field(init=False, default=None)
+    """
+    The source reporting the people, resolved during :meth:`set_up`.
+    """
+
+    def set_up(self) -> None:
+        """
+        Resolves :attr:`perception_source` in addition to
+        :meth:`WorldWritingPerceptionTask.set_up`.
+        """
+        super().set_up()
+        self.perception_source = PerceptionInterface.for_source(
+            self.answered_by, self.ros_node
+        )
+
+    def answer_query(self) -> ObservationStateValue:
+        """
+        :return: True once anyone was seen, False when no one was.
+        """
+        world = self.robot._world
+        detections = self.perception_source.look_for(
+            PerceptionQuery(Human, self.region, self.robot, world)
+        )
+        if not detections:
+            return ObservationStateValue.FALSE
+        known_positions = [
+            human.root.global_transform.position
+            for human in world.get_semantic_annotations_by_type(Human)
+        ]
+        for detection in detections:
+            seen_position = world.transform(detection.pose, world.root).position
+            seen_on_floor = Point3(
+                x=seen_position.x, y=seen_position.y, reference_frame=world.root
+            )
+            if any(
+                float(seen_on_floor.euclidean_distance(known_position))
+                < self.human_matching_distance
+                for known_position in known_positions
+            ):
+                continue
+            name = f"human_{len(known_positions)}"
+            Human.get_annotation_specification(name, BodySpecification(name)).spawn(
+                world,
+                parent_T_self=HomogeneousTransformationMatrix.from_point_rotation_matrix(
+                    point=seen_on_floor, reference_frame=world.root
+                ),
+            )
+            known_positions.append(seen_on_floor)
+        return ObservationStateValue.TRUE
+
+
 @dataclass(kw_only=True)
 class CameraFrameCapture(ContextExtension):
     """Provide a camera frame for a perception query."""

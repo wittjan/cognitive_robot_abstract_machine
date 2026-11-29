@@ -13,7 +13,12 @@ from coraplex.datastructures.enums import (
     DetectionTechnique,
     PerceptionSource,
 )
-from coraplex.perception import PerceptionQuery, PerceptionTask, SeatPerceptionTask
+from coraplex.perception import (
+    HumanPerceptionTask,
+    PerceptionQuery,
+    PerceptionTask,
+    SeatPerceptionTask,
+)
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import Action, SequentialAction
 from coraplex.robot_plans.actions.core.exceptions import DetectionTargetMissing
@@ -178,6 +183,30 @@ class DetectSeatsAction(Perceives, SequentialAction):
                 SeatPerceptionTask(
                     robot=self.robot, answered_by=self.perception_source
                 ),
+            )
+        ]
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class DetectHumansAction(Perceives, SequentialAction):
+    """
+    Looks for people in a region and adds a human to the world for everyone seen there
+    that the world does not hold yet, see :class:`~coraplex.perception.HumanPerceptionTask`.
+
+    The action fails if no one is seen.
+    """
+
+    region: VolumetricBoundingBox
+    """
+    Where to look for people.
+    """
+
+    def create_steps(self) -> list[StatechartNode]:
+        return [
+            HumanPerceptionTask(
+                region=self.region,
+                robot=self.robot,
+                answered_by=self.perception_source,
             )
         ]
 

@@ -18,6 +18,7 @@ from coraplex import perception
 from coraplex.datastructures.enums import DetectionTechnique
 from coraplex.datastructures.trajectory import PoseTrajectory
 from coraplex.perception import (
+    HumanPerceptionTask,
     SeatPerceptionTask,
     PerceptionQuery,
     PerceptionSource,
@@ -48,6 +49,7 @@ from coraplex.robot_plans.actions.composite.transporting import (
 from coraplex.robot_plans.actions.core.container import CloseAction, OpenAction
 from coraplex.robot_plans.actions.core.misc import (
     DetectAction,
+    DetectHumansAction,
     DetectSeatsAction,
     MoveToReach,
 )
@@ -468,6 +470,20 @@ def _navigation_and_perception_cases() -> list[ActionRoundTripCase]:
             lambda world: [
                 SeatPerceptionTask(
                     robot=_robot(world), answered_by=PerceptionSource.WORLD_MODEL
+                )
+            ],
+        ),
+        ActionRoundTripCase(
+            DetectHumansAction,
+            lambda world: [DetectHumansAction(region=_whole_scene(world))],
+        ),
+        ActionRoundTripCase(
+            HumanPerceptionTask,
+            lambda world: [
+                HumanPerceptionTask(
+                    region=_whole_scene(world),
+                    robot=_robot(world),
+                    answered_by=PerceptionSource.WORLD_MODEL,
                 )
             ],
         ),

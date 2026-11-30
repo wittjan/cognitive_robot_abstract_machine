@@ -218,15 +218,16 @@ class SituationPerturber:
         """
         :param scene: A map.
         :param random_number_generator: Chooses the objects and the places.
-        :return: The scene itself if it has objects or no furniture that stays closed,
+        :return: The scene itself if it has objects or no open supporting furniture,
             else the scene with one to four objects on such furniture.
         """
-        furniture_without_doors = tuple(
+        spawnable_furniture = tuple(
             place
             for place in scene.furniture
-            if place.identifier not in scene.openable_place_identifiers
+            if place.identifier in scene.supporting_surface_place_identifiers
+            and place.identifier not in scene.openable_place_identifiers
         )
-        if scene.objects or not furniture_without_doors:
+        if scene.objects or not spawnable_furniture:
             return scene
         namer = EntityNamer()
         spawned = []
@@ -241,7 +242,7 @@ class SituationPerturber:
                     identifier=name.identifier,
                     label=name.label,
                     place_identifier=random_number_generator.choice(
-                        furniture_without_doors
+                        spawnable_furniture
                     ).identifier,
                 )
             )

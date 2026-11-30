@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from random import Random
 
-from krrood.entity_query_language.verbalization.morphology import indefinite_article
+from krrood.entity_query_language.verbalization.morphology import (
+    indefinite_article,
+    is_plural,
+)
 from krrood.entity_query_language.verbalization.vocabulary.countability import (
     NounCountability,
 )
@@ -26,7 +29,7 @@ from cramspeech.plan_dataset.plan_language import (
     PickUpStep,
     PlanKeyword,
 )
-from cramspeech.plan_dataset.scene import ScenePlace
+from cramspeech.plan_dataset.scene import RoomKind, ScenePlace, SceneRoom
 from cramspeech.plan_dataset.state import EpisodeContext
 from cramspeech.plan_dataset.verifier import GoalSpecification
 
@@ -134,9 +137,11 @@ class CommandTemplate(ABC):
     def write_indefinite_noun_phrase(*, label: str) -> str:
         """
         :param label: The words for a thing.
-        :return: The label with the article it takes, or alone if it names a substance.
+        :return: The label with the article it takes, or alone if it is uncountable or
+            plural.
         """
-        if NounCountability().is_uncountable(noun=label.split()[-1]):
+        head_noun = label.split()[-1]
+        if NounCountability().is_uncountable(noun=head_noun) or is_plural(head_noun):
             return label
         return f"{indefinite_article(label)} {label}"
 
@@ -160,11 +165,30 @@ class GoToLocationTemplate(CommandTemplate):
             )
         }
 
-    def is_feasible(self, *, context: EpisodeContext) -> bool:
-        return bool(
-            context.scene.uniquely_labelled_rooms
-            or context.scene.uniquely_labelled_furniture
+    @staticmethod
+    def find_destinations(
+        *, context: EpisodeContext
+    ) -> tuple[SceneRoom | ScenePlace, ...]:
+        """
+        :param context: The context of an episode.
+        :return: The uniquely labelled rooms and furniture the robot is not already at,
+            omitting the synthetic room of a map that had none.
+        """
+        rooms = tuple(
+            room
+            for room in context.scene.uniquely_labelled_rooms
+            if room.kind is not RoomKind.APARTMENT
+            and room.identifier != context.map_state.robot_location
         )
+        furniture = tuple(
+            place
+            for place in context.scene.uniquely_labelled_furniture
+            if place.identifier != context.map_state.robot_location
+        )
+        return (*rooms, *furniture)
+
+    def is_feasible(self, *, context: EpisodeContext) -> bool:
+        return bool(self.find_destinations(context=context))
 
     def write_command(
         self,
@@ -174,10 +198,7 @@ class GoToLocationTemplate(CommandTemplate):
         random_number_generator: Random,
     ) -> WrittenCommand:
         destination = random_number_generator.choice(
-            (
-                *context.scene.uniquely_labelled_rooms,
-                *context.scene.uniquely_labelled_furniture,
-            )
+            self.find_destinations(context=context)
         )
         phrasing = random_number_generator.choice(self.phrasings[utterance_style])
         return WrittenCommand(
@@ -253,6 +274,12 @@ class BringMeObjectFromPlacementTemplate(CommandTemplate):
             if scene_object.place_identifier == place.identifier
         ]
         wanted = random_number_generator.choice(objects_on_place)
+        matching_objects = tuple(
+            scene_object
+            for scene_object in objects_on_place
+            if scene_object.label == wanted.label
+        )
+        chosen = matching_objects[0]
         phrasing = random_number_generator.choice(self.phrasings[utterance_style])
         return WrittenCommand(
             instruction=phrasing.format(
@@ -262,10 +289,10 @@ class BringMeObjectFromPlacementTemplate(CommandTemplate):
             plan=CommandPlan(
                 steps=(
                     NavigateToLocationStep(location_name=place.identifier),
-                    PickUpStep(object_name=wanted.identifier),
+                    PickUpStep(object_name=chosen.identifier),
                     NavigateToPersonStep(person_name=PersonName.OPERATOR),
                     GiveStep(
-                        object_name=wanted.identifier, person_name=PersonName.OPERATOR
+                        object_name=chosen.identifier, person_name=PersonName.OPERATOR
                     ),
                 )
             ),
@@ -274,16 +301,14 @@ class BringMeObjectFromPlacementTemplate(CommandTemplate):
                     action=GiveStep,
                     accepted_arguments={
                         PlanKeyword.OBJECT_NAME: frozenset(
-                            scene_object.identifier
-                            for scene_object in objects_on_place
-                            if scene_object.label == wanted.label
+                            scene_object.identifier for scene_object in matching_objects
                         ),
                         PlanKeyword.PERSON_NAME: frozenset({PersonName.OPERATOR}),
                     },
                 ),
             ),
             referenced_entity_identifiers=frozenset(
-                {place.identifier, wanted.identifier}
+                {place.identifier, chosen.identifier}
             ),
         )
 

@@ -10,3 +10,4 @@ Rules:
 - The map is true for everything it shows. Use only identifiers that appear in it, never an invented one.
 - Drive to the place an object lies on before picking it up, and to the person before giving.
 - The map has one line per room: the room, then its furniture and the floor where something lies on it. The visible objects on a place follow it in parentheses. Furniture that opens is marked [open] or [closed], and a closed container hides its contents.
+- When several objects on a place fit the instruction, pick the first one listed.

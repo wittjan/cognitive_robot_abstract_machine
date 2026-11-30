@@ -23,25 +23,28 @@ from semantic_digital_twin.semantic_annotations.mixins import (
     HasSupportingSurface,
     IsGraspable,
     IsStorageSpace,
+    PartWholeRelationship,
 )
 from semantic_digital_twin.semantic_annotations.natural_language import (
     NaturalLanguageDescription,
     NaturalLanguageWithTypeDescription,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    CoffeeMachine,
     Door,
     DoubleDoor,
     Drawer,
     Floor,
     Furniture,
     Handle,
-    KitchenIsland,
     Oven,
     Rim,
     Room,
+    RoomWithWallsAndDoors,
     Shelf,
     ShelfLayer,
     Sink,
+    Toaster,
     TrashCan,
 )
 from semantic_digital_twin.world import World
@@ -98,11 +101,15 @@ class RoomKind(StrEnum):
     def from_room(cls, *, room: Room) -> RoomKind:
         """
         :param room: The annotation of a room.
-        :return: Its kind, read from its class, or from its name where the class is the
-            general :class:`~semantic_digital_twin.semantic_annotations.semantic_annotations.Room`.
+        :return: Its kind, read from its class, its room type or its name.
         :raises UnknownRoomKind: If the room is of none of the kinds.
         """
-        text = room.name.name if type(room) is Room else type(room).__name__
+        if isinstance(room, RoomWithWallsAndDoors) and room.room_type:
+            text = room.room_type
+        elif type(room) in (Room, RoomWithWallsAndDoors):
+            text = room.name.name
+        else:
+            text = type(room).__name__
         spelling = to_snake_case(text).replace("_", "")
         for kind in cls:
             if kind.value.replace(" ", "") == spelling:
@@ -221,6 +228,11 @@ class GeneralPurposeServiceRobotScene:
     The identifiers of the furniture that has doors or drawers to open.
     """
 
+    supporting_surface_place_identifiers: frozenset[str]
+    """
+    The identifiers of the furniture that carries objects on a supporting surface.
+    """
+
     @cached_property
     def location_identifiers(self) -> frozenset[str]:
         """
@@ -233,9 +245,11 @@ class GeneralPurposeServiceRobotScene:
     @cached_property
     def label_counts(self) -> Counter[str]:
         """
-        How many rooms and pieces of furniture are called each label.
+        How many rooms, pieces of furniture and objects are called each label.
         """
-        return Counter(entity.label for entity in (*self.rooms, *self.furniture))
+        return Counter(
+            entity.label for entity in (*self.rooms, *self.furniture, *self.objects)
+        )
 
     @cached_property
     def uniquely_labelled_rooms(self) -> tuple[SceneRoom, ...]:
@@ -314,8 +328,8 @@ class SceneReader:
             HasSeatPlaces,
             Sink,
             Oven,
-            KitchenIsland,
-            TrashCan,
+            CoffeeMachine,
+            Toaster,
             NaturalLanguageDescription,
         )
 
@@ -335,13 +349,31 @@ class SceneReader:
         return (Handle, Door, DoubleDoor, Drawer, Rim, Furniture, HasMovableJoint)
 
     @cached_property
+    def structural_subpart_body_identifiers(self) -> frozenset[UUID]:
+        """
+        The root body identifiers of structural parts of another annotation, excluding
+        sinks.
+        """
+        return frozenset(
+            part.root.id
+            for whole in self.world.get_semantic_annotations_by_type(
+                PartWholeRelationship
+            )
+            for part in whole.parts
+            if isinstance(part, HasRootBody) and not isinstance(part, Sink)
+        )
+
+    @cached_property
     def floor_regions(self) -> dict[UUID, Event]:
         """
         The ground each floor body covers, by the identifier of the body.
         """
+        world_root = self.world.root
+        if world_root is None:
+            return {}
         return {
             room.floor.root.id: room.floor.root.collision.as_bounding_box_collection_in_frame(
-                self.world.root
+                world_root
             ).event.marginal(SpatialVariables.xy)
             for room in self.world.get_semantic_annotations_by_type(Room)
         }
@@ -376,15 +408,23 @@ class SceneReader:
                 if isinstance(annotation, (HasDoors, HasDrawers))
                 and not isinstance(annotation, Shelf)
             ),
+            supporting_surface_place_identifiers=frozenset(
+                place.identifier
+                for place, annotation in zip(furniture, furniture_annotations)
+                if isinstance(annotation, HasSupportingSurface)
+                and not isinstance(annotation, TrashCan)
+            ),
         )
 
     def is_furniture(self, *, annotation: HasRootBody) -> bool:
         """
         :param annotation: An annotation of the world.
-        :return: Whether its body is furniture.
+        :return: Whether its body is standalone furniture.
         """
-        return isinstance(annotation, self.furniture_types) and not isinstance(
-            annotation, self.not_furniture_types
+        return (
+            isinstance(annotation, self.furniture_types)
+            and not isinstance(annotation, self.not_furniture_types)
+            and annotation.root.id not in self.structural_subpart_body_identifiers
         )
 
     def is_object(self, *, annotation: HasRootBody) -> bool:

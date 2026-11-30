@@ -8,6 +8,7 @@ Run it as ``python -m cramspeech.plan_dataset.exporter``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -25,12 +26,17 @@ from semantic_digital_twin.world_source import WorldSource
 from typing_extensions import Sequence
 
 from cramspeech.plan_dataset.exceptions import TokenBudgetExceeded, UnverifiedOraclePlan
-from cramspeech.plan_dataset.formatting import SingleTurnMapPromptFormatter
+from cramspeech.plan_dataset.formatting import ChatRole, SingleTurnMapPromptFormatter
 from cramspeech.plan_dataset.generator import EpisodeGenerator
 from cramspeech.plan_dataset.manifest import DatasetManifest, SplitSummary
+from cramspeech.plan_dataset.plan_language import InstructionPlan
 from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
-from cramspeech.plan_dataset.state import SituationKind, SituationPerturber
+from cramspeech.plan_dataset.state import (
+    EpisodeContext,
+    SituationKind,
+    SituationPerturber,
+)
 from cramspeech.plan_dataset.verifier import PlanVerifier
 
 
@@ -132,6 +138,11 @@ class ExportedRecord:
     One verified record of the dataset, ready to be written.
     """
 
+    user_turn: str
+    """
+    The user's turn of the record, used to drop exact duplicates.
+    """
+
     text: str
     """
     The record as one line of JSON.
@@ -159,6 +170,28 @@ class DatasetExporter:
     )
     """
     The maps of the records to test with, which no training house resembles.
+    """
+
+    perturber: SituationPerturber = field(default_factory=SituationPerturber)
+    """
+    Builds episode states from each scene.
+    """
+
+    generator: EpisodeGenerator = field(default_factory=EpisodeGenerator)
+    """
+    Generates instructions and plans from episode states.
+    """
+
+    formatter: SingleTurnMapPromptFormatter = field(
+        default_factory=SingleTurnMapPromptFormatter
+    )
+    """
+    Formats generated episodes into chat records.
+    """
+
+    verifier: PlanVerifier = field(default_factory=PlanVerifier)
+    """
+    Verifies formatted plans before writing them.
     """
 
     @cached_property
@@ -198,6 +231,26 @@ class DatasetExporter:
         )
         return manifest
 
+    @staticmethod
+    def deduplicate_sources(*, sources: Sequence[WorldSource]) -> list[WorldSource]:
+        """
+        :param sources: The maps of one split.
+        :return: The maps without exact duplicate ProcTHOR houses.
+        """
+        seen_hashes: set[str] = set()
+        unique_sources: list[WorldSource] = []
+        for source in sources:
+            if not isinstance(source, MeshlessProcthorWorldSource):
+                unique_sources.append(source)
+                continue
+            digest = hashlib.sha256(
+                json.dumps(source.house, sort_keys=True).encode()
+            ).hexdigest()
+            if digest not in seen_hashes:
+                seen_hashes.add(digest)
+                unique_sources.append(source)
+        return unique_sources
+
     def export_split(
         self,
         *,
@@ -205,65 +258,81 @@ class DatasetExporter:
         sources: Sequence[WorldSource],
     ) -> SplitSummary:
         """
-        Write the records of some maps to one file.
+        Write unique records of deduplicated maps to one file.
 
         :param file_name: The file to write in the output directory.
         :param sources: The maps. Each gets its own generator seed from the
             configuration's seed, the file and its position.
         :return: What was written.
         """
-        records = []
-        for index, source in enumerate(sources):
+        records: list[ExportedRecord] = []
+        seen_user_turns: set[str] = set()
+        for index, source in enumerate(self.deduplicate_sources(sources=sources)):
             scene = GeneralPurposeServiceRobotScene.from_world(
                 world=source.create_world()
             )
             random_number_generator = Random(
                 f"{self.configuration.seed}:{file_name}:{index}"
             )
-            for _ in range(self.configuration.records_per_house):
-                records.append(
-                    self.write_record(
-                        scene=scene, random_number_generator=random_number_generator
-                    )
+            house_records = 0
+            maximum_attempts = self.configuration.records_per_house * 8
+            for _ in range(maximum_attempts):
+                if house_records >= self.configuration.records_per_house:
+                    break
+                context = self.perturber.build_episode_context(
+                    scene=scene,
+                    situation=SituationKind.CLEAN_MAP,
+                    random_number_generator=random_number_generator,
                 )
+                if not self.generator.feasible_templates(context=context):
+                    continue
+                record = self.write_record(
+                    context=context, random_number_generator=random_number_generator
+                )
+                if record.user_turn in seen_user_turns:
+                    continue
+                seen_user_turns.add(record.user_turn)
+                records.append(record)
+                house_records += 1
         (self.configuration.output_directory / file_name).write_text(
             "".join(f"{record.text}\n" for record in records)
         )
         return SplitSummary(
             record_count=len(records),
-            maximum_token_count=max(record.token_count for record in records),
+            maximum_token_count=max(
+                (record.token_count for record in records), default=0
+            ),
         )
 
     def write_record(
-        self, *, scene: GeneralPurposeServiceRobotScene, random_number_generator: Random
+        self, *, context: EpisodeContext, random_number_generator: Random
     ) -> ExportedRecord:
         """
-        :param scene: The map of the record.
-        :param random_number_generator: Chooses everything about the episode.
+        :param context: The map and states of the record.
+        :param random_number_generator: Chooses the command and phrasing.
         :return: One training record as text and its token count.
         :raises UnverifiedOraclePlan: If the formatted record fails verification.
         :raises TokenBudgetExceeded: If the record has more tokens than the budget.
         """
-        context = SituationPerturber().build_episode_context(
-            scene=scene,
-            situation=SituationKind.CLEAN_MAP,
-            random_number_generator=random_number_generator,
-        )
-        episode = EpisodeGenerator().generate_episode(
+        episode = self.generator.generate_episode(
             context=context, random_number_generator=random_number_generator
         )
-        formatted_episode = SingleTurnMapPromptFormatter().format_episode(
-            episode=episode
+        formatted_episode = self.formatter.format_episode(episode=episode)
+        user_turn = next(
+            message.content
+            for message in formatted_episode.messages
+            if message.role is ChatRole.USER
         )
         plan_text = formatted_episode.messages[-1].content
-        result = PlanVerifier().verify_plan(
+        parsed_plan = InstructionPlan.from_python_text(text=plan_text)
+        result = self.verifier.verify_plan(
             plan_text=plan_text,
             scene=context.scene,
             truth_state=context.truth_state,
             goals=episode.goals,
             revealed_entity_identifiers=formatted_episode.revealed_entity_identifiers,
         )
-        if not result.is_verified:
+        if not result.is_verified or parsed_plan != episode.plan:
             raise UnverifiedOraclePlan(plan_text=plan_text, result=result)
         token_count = len(
             self.tokenizer.tokenize(
@@ -275,7 +344,9 @@ class DatasetExporter:
                 token_count=token_count, token_budget=self.configuration.token_budget
             )
         return ExportedRecord(
-            text=formatted_episode.to_record_text(), token_count=token_count
+            user_turn=user_turn,
+            text=formatted_episode.to_record_text(),
+            token_count=token_count,
         )
 
     @classmethod

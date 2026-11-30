@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import cached_property
 
 from typing_extensions import Callable
 
@@ -92,6 +93,11 @@ class VerificationFailureKind(StrEnum):
     OBJECT_NOT_FOUND = "object_not_found"
     """
     The robot picks up an object that lies nowhere.
+    """
+
+    CONTAINER_CLOSED = "container_closed"
+    """
+    The robot picks up an object inside a container that is closed.
     """
 
     GOAL_NOT_SATISFIED = "goal_not_satisfied"
@@ -206,7 +212,7 @@ class PlanVerifier:
             failure_kind=failure_kind, failed_step_text=step.render_call()
         )
 
-    @property
+    @cached_property
     def step_handlers(self) -> dict[type[PlanStep], Callable[..., StepOutcome]]:
         """
         The method that runs each kind of step.
@@ -272,9 +278,17 @@ class PlanVerifier:
             return StepOutcome(
                 state=state, failure_kind=VerificationFailureKind.OBJECT_NOT_FOUND
             )
-        if state.object_locations[step.object_name] != state.robot_location:
+        place_identifier = state.object_locations[step.object_name]
+        if place_identifier != state.robot_location:
             return StepOutcome(
                 state=state, failure_kind=VerificationFailureKind.WRONG_LOCATION
+            )
+        if (
+            place_identifier in scene.openable_place_identifiers
+            and place_identifier not in state.open_containers
+        ):
+            return StepOutcome(
+                state=state, failure_kind=VerificationFailureKind.CONTAINER_CLOSED
             )
         remaining_objects = {
             identifier: place_identifier

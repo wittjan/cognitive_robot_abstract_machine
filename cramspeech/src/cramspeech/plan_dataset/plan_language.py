@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from dataclasses import MISSING, asdict, dataclass, fields
+from dataclasses import Field, MISSING, asdict, dataclass, fields
 from enum import StrEnum
 import json
 
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
 from krrood.utils import recursive_subclasses
-from typing_extensions import Self
+from typing_extensions import Any, Self
 
 from cramspeech.plan_dataset.exceptions import MalformedPlanStatement, UnknownPlanStep
 
@@ -30,9 +30,29 @@ class PlanAction(StrEnum):
     Drive to a location or to a person.
     """
 
+    OPEN = "open"
+    """
+    Open a closed container.
+    """
+
+    CLOSE = "close"
+    """
+    Close an open container.
+    """
+
+    FIND = "find"
+    """
+    Look for a matching object or person at the current location.
+    """
+
     PICK_UP = "pick_up"
     """
     Take an object into the hand.
+    """
+
+    PLACE = "place"
+    """
+    Set the held object down on or in a location.
     """
 
     GIVE = "give"
@@ -40,28 +60,239 @@ class PlanAction(StrEnum):
     Hand the held object to a person.
     """
 
+    COUNT = "count"
+    """
+    Count matching objects or people at the current location.
+    """
+
+    FIND_OUT = "find_out"
+    """
+    Observe or ask a feature of a person at the current location.
+    """
+
+    SAY = "say"
+    """
+    Speak text or a runtime speech token aloud.
+    """
+
+    FOLLOW = "follow"
+    """
+    Walk behind a person.
+    """
+
+    GUIDE = "guide"
+    """
+    Escort a person to a destination location.
+    """
+
+
+class PlanFieldName(StrEnum):
+    """
+    The Python dataclass field names used across :class:`PlanStep` subclasses.
+    """
+
+    LOCATION_NAME = "location_name"
+    """
+    The field holding a location identifier or phrase.
+    """
+
+    PERSON_NAME = "person_name"
+    """
+    The field holding a person name or role.
+    """
+
+    PERSON_DESCRIPTOR = "person_descriptor"
+    """
+    The field holding a spoken person description.
+    """
+
+    OBJECT_NAME = "object_name"
+    """
+    The field holding an object identifier or spoken phrase.
+    """
+
+    SUPERLATIVE = "superlative"
+    """
+    The field holding an object comparison attribute.
+    """
+
+    FEATURE = "feature"
+    """
+    The field holding a requested person feature.
+    """
+
+    TEXT = "text"
+    """
+    The field holding spoken text or a speech token.
+    """
+
+    DESTINATION = "destination"
+    """
+    The field holding an escort target location.
+    """
+
 
 class PlanKeyword(StrEnum):
     """
     The keyword arguments of a plan call.
-
-    A member is named after the field of the step that holds the argument, in capitals,
-    and carries the keyword as written in the plan.
     """
 
-    LOCATION_NAME = "location"
+    LOCATION = "location"
     """
     The room or place a step acts on.
     """
 
-    PERSON_NAME = "person"
+    PERSON = "person"
     """
-    The person a step acts on.
+    The person or spoken person description a step acts on.
     """
 
-    OBJECT_NAME = "object"
+    OBJECT = "object"
     """
     The object a step acts on.
+    """
+
+    SUPERLATIVE = "superlative"
+    """
+    The comparison attribute selecting one matching object.
+    """
+
+    FEATURE = "feature"
+    """
+    The person attribute to find out.
+    """
+
+    TEXT = "text"
+    """
+    The text or token to say aloud.
+    """
+
+    DESTINATION = "destination"
+    """
+    The target location for following or guiding a person.
+    """
+
+
+class ObjectSuperlative(StrEnum):
+    """
+    The comparison attributes supported by object search.
+    """
+
+    BIGGEST = "biggest"
+    """
+    Select the largest matching object.
+    """
+
+    LARGEST = "largest"
+    """
+    Select the largest matching object.
+    """
+
+    SMALLEST = "smallest"
+    """
+    Select the smallest matching object.
+    """
+
+    HEAVIEST = "heaviest"
+    """
+    Select the heaviest matching object.
+    """
+
+    LIGHTEST = "lightest"
+    """
+    Select the lightest matching object.
+    """
+
+    THINNEST = "thinnest"
+    """
+    Select the thinnest matching object.
+    """
+
+
+class PersonFeature(StrEnum):
+    """
+    The person attributes that :class:`FindOutStep` can inspect or ask.
+    """
+
+    NAME = "name"
+    """
+    The person's name.
+    """
+
+    POSE = "pose"
+    """
+    The person's posture.
+    """
+
+    GESTURE = "gesture"
+    """
+    The person's gesture.
+    """
+
+    CLOTHING = "clothing"
+    """
+    The person's clothing description.
+    """
+
+
+class SayToken(StrEnum):
+    """
+    The special tokens resolved by the runtime when speaking.
+    """
+
+    RESULT = "<result>"
+    """
+    The result stored by the preceding perception or count step.
+    """
+
+    GREETING = "<greeting>"
+    """
+    A greeting spoken by the robot.
+    """
+
+    TIME = "<time>"
+    """
+    The current time of day.
+    """
+
+    TODAY = "<today>"
+    """
+    Today's date.
+    """
+
+    TOMORROW = "<tomorrow>"
+    """
+    Tomorrow's date.
+    """
+
+    ABOUT_MYSELF = "<about_myself>"
+    """
+    A short self-introduction of the robot.
+    """
+
+    TEAM_NAME = "<team_name>"
+    """
+    The name of the robot's team.
+    """
+
+    TEAM_COUNTRY = "<team_country>"
+    """
+    The home country of the robot's team.
+    """
+
+    TEAM_AFFILIATION = "<team_affiliation>"
+    """
+    The affiliation of the robot's team.
+    """
+
+    WEEKDAY = "<weekday>"
+    """
+    The current day of the week.
+    """
+
+    DAY_OF_MONTH = "<day_of_month>"
+    """
+    The current day of the month.
     """
 
 
@@ -95,6 +326,58 @@ class PlanStep(ABC):
 
     @classproperty
     @memoize
+    def field_keywords(cls) -> dict[PlanFieldName, PlanKeyword]:
+        """
+        Mapping from each :class:`PlanStep` field name to its DSL keyword.
+        """
+        return {
+            PlanFieldName.LOCATION_NAME: PlanKeyword.LOCATION,
+            PlanFieldName.PERSON_NAME: PlanKeyword.PERSON,
+            PlanFieldName.PERSON_DESCRIPTOR: PlanKeyword.PERSON,
+            PlanFieldName.OBJECT_NAME: PlanKeyword.OBJECT,
+            PlanFieldName.SUPERLATIVE: PlanKeyword.SUPERLATIVE,
+            PlanFieldName.FEATURE: PlanKeyword.FEATURE,
+            PlanFieldName.TEXT: PlanKeyword.TEXT,
+            PlanFieldName.DESTINATION: PlanKeyword.DESTINATION,
+        }
+
+    @classproperty
+    @memoize
+    def closed_keyword_enums(cls) -> dict[PlanKeyword, type[StrEnum]]:
+        """
+        Closed enum types that restrict valid string values for their keywords.
+        """
+        return {
+            PlanKeyword.SUPERLATIVE: ObjectSuperlative,
+            PlanKeyword.FEATURE: PersonFeature,
+        }
+
+    @classmethod
+    def keyword_fields(cls) -> dict[PlanKeyword, Field[Any]]:
+        """
+        :return: The dataclass fields keyed by their plan keyword, in call order.
+        """
+        return {
+            cls.field_keywords[PlanFieldName(step_field.name)]: step_field
+            for step_field in fields(cls)
+        }
+
+    @classmethod
+    def coerce_keyword_value(cls, *, keyword: PlanKeyword, value: str) -> str:
+        """
+        :param keyword: The keyword argument being parsed.
+        :param value: The raw string value from the call.
+        :return: The matching enum member or raw string value.
+        """
+        if keyword in cls.closed_keyword_enums:
+            enum_type = cls.closed_keyword_enums[keyword]
+            return enum_type(value)
+        if keyword is PlanKeyword.TEXT and value in SayToken:
+            return SayToken(value)
+        return value
+
+    @classproperty
+    @memoize
     def parse_table(cls) -> dict[tuple[PlanAction, PlanKeyword], type[PlanStep]]:
         """
         Every step class by the action it calls and its first keyword, which together
@@ -103,7 +386,7 @@ class PlanStep(ABC):
         return {
             (
                 step_class.action_name,
-                PlanKeyword[fields(step_class)[0].name.upper()],
+                next(iter(step_class.keyword_fields())),
             ): step_class
             for step_class in recursive_subclasses(PlanStep)
         }
@@ -116,20 +399,24 @@ class PlanStep(ABC):
         :param keyword_arguments: The value of each keyword of the call.
         :return: The step with these arguments.
         """
+        fields_by_keyword = cls.keyword_fields()
         return cls(
             **{
-                keyword.name.lower(): value
+                fields_by_keyword[keyword].name: cls.coerce_keyword_value(
+                    keyword=keyword, value=value
+                )
                 for keyword, value in keyword_arguments.items()
             }
         )
 
     def keyword_arguments(self) -> dict[PlanKeyword, str]:
         """
-        :return: The value of each keyword of the call, in the order the call writes
-            them.
+        :return: The non-empty keyword arguments of the call, in call order.
         """
         return {
-            PlanKeyword[name.upper()]: value for name, value in asdict(self).items()
+            self.field_keywords[PlanFieldName(name)]: value
+            for name, value in asdict(self).items()
+            if value is not None
         }
 
     def render_call(self) -> str:
@@ -139,7 +426,6 @@ class PlanStep(ABC):
         arguments = ", ".join(
             f"{keyword.value}={json.dumps(value, ensure_ascii=False)}"
             for keyword, value in self.keyword_arguments().items()
-            if value is not None
         )
         return f"{self.action_name.value}({arguments})"
 
@@ -183,18 +469,20 @@ class PlanStep(ABC):
         if key not in PlanStep.parse_table:
             raise UnknownPlanStep(action_name=call.func.id, first_keyword=key[1].value)
         step_class = PlanStep.parse_table[key]
-        step_fields = fields(step_class)
-        allowed_keywords = {
-            PlanKeyword[step_field.name.upper()] for step_field in step_fields
-        }
+        step_fields = step_class.keyword_fields()
+        allowed_keywords = set(step_fields)
         required_keywords = {
-            PlanKeyword[step_field.name.upper()]
-            for step_field in step_fields
+            keyword
+            for keyword, step_field in step_fields.items()
             if step_field.default is MISSING and step_field.default_factory is MISSING
         }
         provided_keywords = set(keyword_arguments)
         if not (required_keywords <= provided_keywords <= allowed_keywords):
             raise MalformedPlanStatement(statement_text=line)
+        for keyword, value in keyword_arguments.items():
+            enum_type = cls.closed_keyword_enums.get(keyword)
+            if enum_type is not None and value not in enum_type:
+                raise MalformedPlanStatement(statement_text=line)
         return step_class.from_keyword_arguments(keyword_arguments=keyword_arguments)
 
 
@@ -231,6 +519,75 @@ class NavigateToPersonStep(PlanStep):
 
 
 @dataclass(frozen=True, kw_only=True)
+class OpenStep(PlanStep):
+    """
+    Open a closed container the robot stands at.
+    """
+
+    location_name: str
+    """
+    The identifier of the openable place.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.OPEN
+
+
+@dataclass(frozen=True, kw_only=True)
+class CloseStep(PlanStep):
+    """
+    Close an open container the robot stands at.
+    """
+
+    location_name: str
+    """
+    The identifier of the openable place.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.CLOSE
+
+
+@dataclass(frozen=True, kw_only=True)
+class FindObjectStep(PlanStep):
+    """
+    Find a matching object at the robot's current location.
+    """
+
+    object_name: str
+    """
+    The object label, identifier, or spoken description to search for.
+    """
+
+    superlative: ObjectSuperlative | None = None
+    """
+    The optional superlative narrowing multiple matching objects.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.FIND
+
+
+@dataclass(frozen=True, kw_only=True)
+class FindPersonStep(PlanStep):
+    """
+    Find a matching person at the robot's current location.
+    """
+
+    person_descriptor: str
+    """
+    The person name or spoken descriptor to search for.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.FIND
+
+
+@dataclass(frozen=True, kw_only=True)
 class PickUpStep(PlanStep):
     """
     Take an object from the place the robot stands at.
@@ -238,12 +595,33 @@ class PickUpStep(PlanStep):
 
     object_name: str
     """
-    The identifier of the object.
+    The identifier or discovered phrase of the object.
     """
 
     @classproperty
     def action_name(cls) -> PlanAction:
         return PlanAction.PICK_UP
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlaceStep(PlanStep):
+    """
+    Place the held object onto or into the place the robot stands at.
+    """
+
+    object_name: str
+    """
+    The identifier or discovered phrase of the held object.
+    """
+
+    location_name: str
+    """
+    The identifier of the destination place.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.PLACE
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -254,17 +632,128 @@ class GiveStep(PlanStep):
 
     object_name: str
     """
-    The identifier of the held object.
+    The identifier or discovered phrase of the held object.
     """
 
     person_name: str
     """
-    The name of the person who receives it.
+    The name or discovered descriptor of the person who receives it.
     """
 
     @classproperty
     def action_name(cls) -> PlanAction:
         return PlanAction.GIVE
+
+
+@dataclass(frozen=True, kw_only=True)
+class CountObjectsStep(PlanStep):
+    """
+    Count matching objects at the robot's current location.
+    """
+
+    object_name: str
+    """
+    The object label or category phrase to count.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.COUNT
+
+
+@dataclass(frozen=True, kw_only=True)
+class CountPeopleStep(PlanStep):
+    """
+    Count matching people at the robot's current location.
+    """
+
+    person_descriptor: str
+    """
+    The spoken descriptor of people to count.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.COUNT
+
+
+@dataclass(frozen=True, kw_only=True)
+class FindOutStep(PlanStep):
+    """
+    Inspect or ask a feature of a person at the robot's current location.
+    """
+
+    person_name: str
+    """
+    The name or discovered descriptor of the person.
+    """
+
+    feature: PersonFeature
+    """
+    The feature to inspect or ask for.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.FIND_OUT
+
+
+@dataclass(frozen=True, kw_only=True)
+class SayStep(PlanStep):
+    """
+    Speak a literal utterance or a runtime :class:`SayToken`.
+    """
+
+    text: SayToken | str
+    """
+    The spoken utterance text or token.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.SAY
+
+
+@dataclass(frozen=True, kw_only=True)
+class FollowStep(PlanStep):
+    """
+    Follow a person from the robot's current location.
+    """
+
+    person_name: str
+    """
+    The name or discovered descriptor of the person to follow.
+    """
+
+    destination: str | None = None
+    """
+    The optional location identifier where following ends.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.FOLLOW
+
+
+@dataclass(frozen=True, kw_only=True)
+class GuideStep(PlanStep):
+    """
+    Guide a person from the robot's current location to a destination.
+    """
+
+    person_name: str
+    """
+    The name or discovered descriptor of the person to guide.
+    """
+
+    destination: str
+    """
+    The identifier of the room or place to escort the person to.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.GUIDE
 
 
 # %% plans

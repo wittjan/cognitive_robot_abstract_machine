@@ -169,6 +169,11 @@ class SceneObject(SceneEntity):
     The place the object lies on or in.
     """
 
+    category_labels: tuple[str, ...] = ()
+    """
+    The ontology category labels of the object in snake case.
+    """
+
 
 @dataclass(kw_only=True)
 class EntityNamer:
@@ -495,6 +500,18 @@ class SceneReader:
         self.places_by_body_identifier[annotation.root.id] = place
         return place
 
+    @staticmethod
+    def read_category_labels(*, annotation_type: type) -> tuple[str, ...]:
+        """
+        :param annotation_type: The semantic annotation class of an object.
+        :return: The ontology superclass labels of the class in snake case.
+        """
+        return tuple(
+            to_snake_case(base.__name__)
+            for base in annotation_type.__mro__[1:]
+            if base.__module__ == Floor.__module__
+        )
+
     def read_object(self, *, annotation: HasRootBody) -> SceneObject:
         """
         :param annotation: The annotation of an object.
@@ -508,6 +525,7 @@ class SceneReader:
             identifier=name.identifier,
             label=name.label,
             place_identifier=self.find_place(body=annotation.root).identifier,
+            category_labels=self.read_category_labels(annotation_type=type(annotation)),
         )
 
     @staticmethod

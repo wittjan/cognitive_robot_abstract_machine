@@ -9,9 +9,11 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from random import Random
+import string
 
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
+from typing_extensions import Callable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Apple,
     Bottle,
@@ -27,6 +29,7 @@ from cramspeech.plan_dataset.scene import (
     EntityNamer,
     GeneralPurposeServiceRobotScene,
     SceneObject,
+    ScenePlace,
     SceneReader,
 )
 
@@ -163,6 +166,62 @@ class ClothingItem(StrEnum):
     JACKET = "jacket"
     """
     A jacket.
+    """
+
+
+class GuestName(StrEnum):
+    """
+    The names of the guests of the official RoboCup@Home command generator of 2024.
+    """
+
+    ADEL = "Adel"
+    """
+    A guest called Adel.
+    """
+
+    ANGEL = "Angel"
+    """
+    A guest called Angel.
+    """
+
+    AXEL = "Axel"
+    """
+    A guest called Axel.
+    """
+
+    CHARLIE = "Charlie"
+    """
+    A guest called Charlie.
+    """
+
+    JANE = "Jane"
+    """
+    A guest called Jane.
+    """
+
+    JULES = "Jules"
+    """
+    A guest called Jules.
+    """
+
+    MORGAN = "Morgan"
+    """
+    A guest called Morgan.
+    """
+
+    PARIS = "Paris"
+    """
+    A guest called Paris.
+    """
+
+    ROBIN = "Robin"
+    """
+    A guest called Robin.
+    """
+
+    SIMONE = "Simone"
+    """
+    A guest called Simone.
     """
 
 
@@ -612,6 +671,21 @@ class SituationKind(StrEnum):
     The map shows everything that is not inside a closed container, as it is.
     """
 
+    OPEN_CONTAINER = "open_container"
+    """
+    One container that holds objects stands open, and the map shows what it holds.
+    """
+
+    STALE_OBJECT_LOCATION = "stale_object_location"
+    """
+    One object has moved to other furniture since the map was made.
+    """
+
+    UNMAPPED_OBJECT = "unmapped_object"
+    """
+    One object the robot could see is missing from the map.
+    """
+
 
 @dataclass(frozen=True, kw_only=True)
 class EpisodeContext:
@@ -639,6 +713,12 @@ class EpisodeContext:
     How the map differs from the truth.
     """
 
+    changed_entity_identifier: str | None = None
+    """
+    The identifier of the container or object the situation changed, or none on a
+    clean map.
+    """
+
     @cached_property
     def visible_objects(self) -> tuple[SceneObject, ...]:
         """
@@ -648,6 +728,20 @@ class EpisodeContext:
             scene_object
             for scene_object in self.scene.objects
             if scene_object.identifier in self.map_state.object_locations
+        )
+
+    def spoken_person_names(self, *, instruction: str) -> frozenset[str]:
+        """
+        :param instruction: What the operator says.
+        :return: The names of the people the instruction calls by name.
+        """
+        spoken_words = {
+            word.strip(string.punctuation) for word in instruction.casefold().split()
+        }
+        return frozenset(
+            person.name
+            for person in self.truth_state.people
+            if person.name.casefold() in spoken_words
         )
 
     @cached_property
@@ -681,6 +775,21 @@ class SituationPerturber:
     Turns a scene into the truth and the map of one episode.
     """
 
+    minimum_guest_count: int = 2
+    """
+    The fewest guests placed into a map.
+    """
+
+    maximum_guest_count: int = 5
+    """
+    The most guests placed into a map.
+    """
+
+    walking_guest_probability: float = 0.2
+    """
+    How likely a guest at a piece of furniture walks to another room once met.
+    """
+
     @classproperty
     def spawnable_object_classes(cls) -> tuple[type, ...]:
         """
@@ -694,18 +803,22 @@ class SituationPerturber:
         scene: GeneralPurposeServiceRobotScene,
         situation: SituationKind,
         random_number_generator: Random,
-    ) -> EpisodeContext:
+    ) -> EpisodeContext | None:
         """
         :param scene: The map of the episode.
         :param situation: How the map differs from the truth.
-        :param random_number_generator: Chooses where the robot and the operator are,
-            and which objects are spawned.
-        :return: The context of an episode where every container is closed, the robot
-            starts in a room, the operator stands in a room, and the map omits the
-            objects inside closed containers.
+        :param random_number_generator: Chooses where the robot, the operator, the
+            guests and the spawned objects are, and what the situation changes.
+        :return: The context of an episode where the robot and the operator start in
+            rooms, the guests are known only to the truth, and the map omits the objects
+            inside closed containers, or none if the scene allows no such situation.
         """
         scene = self.spawn_objects(
             scene=scene, random_number_generator=random_number_generator
+        )
+        operator = PersonState(
+            name=PersonName.OPERATOR,
+            location=random_number_generator.choice(scene.rooms).identifier,
         )
         truth_state = GeneralPurposeServiceRobotState(
             robot_location=random_number_generator.choice(scene.rooms).identifier,
@@ -716,26 +829,238 @@ class SituationPerturber:
             },
             open_containers=frozenset(),
             people=(
-                PersonState(
-                    name=PersonName.OPERATOR,
-                    location=random_number_generator.choice(scene.rooms).identifier,
+                operator,
+                *self.spawn_guests(
+                    scene=scene, random_number_generator=random_number_generator
                 ),
             ),
         )
-        map_state = replace(
+        context = EpisodeContext(
+            scene=scene,
+            truth_state=truth_state,
+            map_state=replace(
+                self.observe_truth(scene=scene, truth_state=truth_state),
+                people=(operator,),
+            ),
+            situation=situation,
+        )
+        return self.situation_changes[situation](
+            context=context, random_number_generator=random_number_generator
+        )
+
+    @cached_property
+    def situation_changes(
+        self,
+    ) -> dict[SituationKind, Callable[..., EpisodeContext | None]]:
+        """
+        The method that turns a clean context into each situation.
+        """
+        return {
+            SituationKind.CLEAN_MAP: self.keep_clean_map,
+            SituationKind.OPEN_CONTAINER: self.open_container,
+            SituationKind.STALE_OBJECT_LOCATION: self.move_object,
+            SituationKind.UNMAPPED_OBJECT: self.unmap_object,
+        }
+
+    @staticmethod
+    def observe_truth(
+        *,
+        scene: GeneralPurposeServiceRobotScene,
+        truth_state: GeneralPurposeServiceRobotState,
+    ) -> GeneralPurposeServiceRobotState:
+        """
+        :param scene: The map of the episode.
+        :param truth_state: What is true.
+        :return: The truth without the objects inside closed containers.
+        """
+        return replace(
             truth_state,
             object_locations={
                 identifier: place_identifier
                 for identifier, place_identifier in truth_state.object_locations.items()
                 if place_identifier not in scene.openable_place_identifiers
+                or place_identifier in truth_state.open_containers
             },
         )
-        return EpisodeContext(
-            scene=scene,
-            truth_state=truth_state,
-            map_state=map_state,
-            situation=situation,
+
+    @staticmethod
+    def movable_objects(*, context: EpisodeContext) -> tuple[SceneObject, ...]:
+        """
+        :param context: A clean context.
+        :return: The visible objects on furniture that does not open.
+        """
+        furniture = {place.identifier for place in context.scene.furniture}
+        return tuple(
+            scene_object
+            for scene_object in context.visible_objects
+            if scene_object.place_identifier in furniture
+            and scene_object.place_identifier
+            not in context.scene.openable_place_identifiers
         )
+
+    def keep_clean_map(
+        self, *, context: EpisodeContext, random_number_generator: Random
+    ) -> EpisodeContext:
+        """
+        :return: The context unchanged.
+        """
+        return context
+
+    def open_container(
+        self, *, context: EpisodeContext, random_number_generator: Random
+    ) -> EpisodeContext | None:
+        """
+        :return: The context with one container that holds objects open in the truth and
+            the map, or none if no container holds objects.
+        """
+        filled_containers = sorted(
+            set(context.truth_state.object_locations.values())
+            & context.scene.openable_place_identifiers
+        )
+        if not filled_containers:
+            return None
+        container = random_number_generator.choice(filled_containers)
+        truth_state = replace(
+            context.truth_state, open_containers=frozenset({container})
+        )
+        return replace(
+            context,
+            changed_entity_identifier=container,
+            truth_state=truth_state,
+            map_state=replace(
+                self.observe_truth(scene=context.scene, truth_state=truth_state),
+                people=context.map_state.people,
+            ),
+        )
+
+    def move_object(
+        self, *, context: EpisodeContext, random_number_generator: Random
+    ) -> EpisodeContext | None:
+        """
+        :return: The context with one visible object moved in the truth to other
+            supporting furniture that does not open, or none if there is no such move.
+        """
+        moves = [
+            (scene_object, place)
+            for scene_object in self.movable_objects(context=context)
+            for place in context.scene.furniture
+            if place.identifier in context.scene.supporting_surface_place_identifiers
+            and place.identifier not in context.scene.openable_place_identifiers
+            and place.identifier != scene_object.place_identifier
+        ]
+        if not moves:
+            return None
+        scene_object, place = random_number_generator.choice(moves)
+        return replace(
+            context,
+            changed_entity_identifier=scene_object.identifier,
+            truth_state=replace(
+                context.truth_state,
+                object_locations=context.truth_state.object_locations
+                | {scene_object.identifier: place.identifier},
+            ),
+        )
+
+    def unmap_object(
+        self, *, context: EpisodeContext, random_number_generator: Random
+    ) -> EpisodeContext | None:
+        """
+        :return: The context with one visible object left out of the map, or none if
+            the map shows no object on furniture that does not open.
+        """
+        candidates = self.movable_objects(context=context)
+        if not candidates:
+            return None
+        missing = random_number_generator.choice(candidates).identifier
+        return replace(
+            context,
+            changed_entity_identifier=missing,
+            map_state=replace(
+                context.map_state,
+                object_locations={
+                    identifier: place_identifier
+                    for identifier, place_identifier in (
+                        context.map_state.object_locations.items()
+                    )
+                    if identifier != missing
+                },
+            ),
+        )
+
+    @staticmethod
+    def posture_at_location(
+        *, scene: GeneralPurposeServiceRobotScene, location: str
+    ) -> PersonPosture:
+        """
+        :param scene: A map.
+        :param location: Where a guest waits.
+        :return: Sitting on a seat, lying on a bed, and standing anywhere else.
+        """
+        if location in scene.seat_place_identifiers:
+            return PersonPosture.SITTING
+        if location in scene.bed_place_identifiers:
+            return PersonPosture.LAYING
+        return PersonPosture.STANDING
+
+    def spawn_guests(
+        self,
+        *,
+        scene: GeneralPurposeServiceRobotScene,
+        random_number_generator: Random,
+    ) -> tuple[PersonState, ...]:
+        """
+        :param scene: A map.
+        :param random_number_generator: Chooses the guests, where they are and how
+            they look.
+        :return: Guests with distinct names in rooms or at furniture people stay at, in
+            the posture the place suits, some of whom walk to another room once the
+            robot met them at furniture.
+        """
+        guest_count = random_number_generator.randint(
+            self.minimum_guest_count, self.maximum_guest_count
+        )
+        locations = (
+            *scene.rooms,
+            *(
+                place
+                for place in scene.furniture
+                if place.identifier in scene.person_place_identifiers
+            ),
+        )
+        guests = []
+        for name in random_number_generator.sample(list(GuestName), k=guest_count):
+            location = random_number_generator.choice(locations)
+            room_identifier = (
+                location.room_identifier
+                if isinstance(location, ScenePlace)
+                else location.identifier
+            )
+            other_rooms = [
+                room.identifier
+                for room in scene.rooms
+                if room.identifier != room_identifier
+            ]
+            walks = (
+                isinstance(location, ScenePlace)
+                and bool(other_rooms)
+                and random_number_generator.random() < self.walking_guest_probability
+            )
+            guests.append(
+                PersonState(
+                    name=name,
+                    location=location.identifier,
+                    posture=self.posture_at_location(
+                        scene=scene, location=location.identifier
+                    ),
+                    gesture=random_number_generator.choice(list(PersonGesture)),
+                    clothing_color=random_number_generator.choice(list(Color)),
+                    clothing_item=random_number_generator.choice(list(ClothingItem)),
+                    location_after_meeting=(
+                        random_number_generator.choice(other_rooms) if walks else None
+                    ),
+                )
+            )
+        return tuple(guests)
 
     def spawn_objects(
         self,

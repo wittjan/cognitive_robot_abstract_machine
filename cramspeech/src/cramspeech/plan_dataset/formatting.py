@@ -239,6 +239,7 @@ class SingleTurnMapPromptFormatter:
             (
                 context.map_state.robot_location,
                 operator.location,
+                *context.spoken_person_names(instruction=episode.instruction),
                 *(
                     identifier
                     for rendered_room in rendered_rooms

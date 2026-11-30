@@ -44,7 +44,9 @@ def house_sources() -> list[MeshlessProcthorWorldSource]:
     """
     The sources of the houses of the fixture file.
     """
-    return MeshlessProcthorWorldSource.read_houses(file_path=HouseFile.HANDMADE_HOUSES)
+    return list(
+        MeshlessProcthorWorldSource.read_houses(file_path=HouseFile.HANDMADE_HOUSES)
+    )
 
 
 @pytest.fixture(scope="session")

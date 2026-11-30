@@ -5,6 +5,7 @@ plan that carries it out, verified before anything is written.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from random import Random
 import string
@@ -13,8 +14,10 @@ from cramspeech.plan_dataset.exceptions import UnverifiedOraclePlan
 from cramspeech.plan_dataset.plan_language import CommandPlan, InstructionPlan
 from cramspeech.plan_dataset.state import EpisodeContext
 from cramspeech.plan_dataset.templates import (
+    ChoiceBalance,
     CommandKind,
     CommandPart,
+    CommandTemplate,
     CommandTemplateRegistry,
     CommandWriter,
     Focus,
@@ -83,9 +86,10 @@ class EpisodeGenerator:
     The most commands one instruction chains.
     """
 
-    attempts_per_command: int = 20
+    attempts_per_main_template: int = 3
     """
-    How many chains of templates are tried before a command counts as impossible.
+    How many commands a main template writes before the next one is tried, since each
+    names other entities.
     """
 
     reversed_order_probability: float = 0.5
@@ -94,23 +98,34 @@ class EpisodeGenerator:
     """
 
     def generate_episode(
-        self, *, context: EpisodeContext, random_number_generator: Random
+        self,
+        *,
+        context: EpisodeContext,
+        random_number_generator: Random,
+        kind_balance: ChoiceBalance[CommandKind],
     ) -> GeneratedEpisode | None:
         """
         :param context: The map of the episode and its states.
         :param random_number_generator: Chooses the commands, what they name and how
             they are worded.
+        :param kind_balance: The command kinds the dataset holds so far, of which the
+            rarest the map allows are written. It is left unchanged.
         :return: An episode whose commands name disjoint entities and whose plan
             verifies on the truth, or none if the map allows no command or the chained
             commands interfere.
         """
+        episode_balance = ChoiceBalance(
+            counts=Counter(kind_balance.counts), weights=kind_balance.weights
+        )
         writer = CommandWriter(
-            context=context, random_number_generator=random_number_generator
+            context=context,
+            random_number_generator=random_number_generator,
+            kind_balance=episode_balance,
         )
         commands: list[WrittenCommand] = []
         used_identifiers: frozenset[str] = frozenset()
         for _ in range(random_number_generator.randint(1, self.maximum_command_count)):
-            command = self.write_random_command(
+            command = self.write_rarest_command(
                 writer=writer,
                 used_identifiers=used_identifiers,
                 required_identifier=(
@@ -120,6 +135,7 @@ class EpisodeGenerator:
             if command is None:
                 break
             commands.append(command)
+            episode_balance.counts.update(command.kinds)
             used_identifiers |= command.referenced_entity_identifiers
         if not commands:
             return None
@@ -145,7 +161,7 @@ class EpisodeGenerator:
             referenced_entity_identifiers=used_identifiers,
         )
 
-    def write_random_command(
+    def write_rarest_command(
         self,
         *,
         writer: CommandWriter,
@@ -153,38 +169,39 @@ class EpisodeGenerator:
         required_identifier: str | None,
     ) -> WrittenCommand | None:
         """
-        :param writer: Chooses what the command names.
+        :param writer: Chooses what the command names, the rarest kinds first.
         :param used_identifiers: The entities earlier commands of the instruction name.
         :param required_identifier: An entity the command must name, or none.
-        :return: A command naming the required entity and none of the used ones, or
-            none if every attempt found no such command.
+        :return: A command of the rarest main template that names the required entity
+            and none of the used ones, or none if no template writes such a command.
         """
-        for _ in range(self.attempts_per_command):
-            command = self.write_random_parts(writer=writer)
-            if (
-                command is not None
-                and not command.referenced_entity_identifiers & used_identifiers
-                and (
-                    required_identifier is None
-                    or required_identifier in command.referenced_entity_identifiers
-                )
-            ):
-                return command
+        for template in CommandTemplateRegistry.templates_needing(
+            focus_type=NoFocus, writer=writer
+        ):
+            for _ in range(self.attempts_per_main_template):
+                command = self.write_parts(writer=writer, main_template=template)
+                if (
+                    command is not None
+                    and not command.referenced_entity_identifiers & used_identifiers
+                    and (
+                        required_identifier is None
+                        or required_identifier in command.referenced_entity_identifiers
+                    )
+                ):
+                    return command
         return None
 
-    def write_random_parts(self, *, writer: CommandWriter) -> WrittenCommand | None:
+    def write_parts(
+        self, *, writer: CommandWriter, main_template: CommandTemplate
+    ) -> WrittenCommand | None:
         """
-        :param writer: Chooses what the command names.
-        :return: A command from a random main template, each part followed by the
-            first follow-up in random order the map allows, or none if the main
-            template or no follow-up can be written.
+        :param writer: Chooses what the command names, the rarest kinds first.
+        :param main_template: The template that starts the command.
+        :return: The command of the main template, each part followed by the rarest
+            follow-up the map allows, or none if the main template or no follow-up can
+            be written.
         """
-        random_number_generator = writer.random_number_generator
-        candidates = [
-            random_number_generator.choice(
-                CommandTemplateRegistry.templates_needing(focus_type=NoFocus)
-            )
-        ]
+        candidates = [main_template]
         focus: Focus = NoFocus()
         parts = []
         while candidates:
@@ -202,13 +219,12 @@ class EpisodeGenerator:
             template, part = written
             parts.append(part)
             focus = part.focus
-            follow_ups = CommandTemplateRegistry.templates_needing(
-                focus_type=template.left_focus_type
-            )
             candidates = (
                 []
                 if template.left_focus_type is NoFocus
-                else random_number_generator.sample(follow_ups, k=len(follow_ups))
+                else CommandTemplateRegistry.templates_needing(
+                    focus_type=template.left_focus_type, writer=writer
+                )
             )
         return self.assemble_command(writer=writer, parts=parts)
 

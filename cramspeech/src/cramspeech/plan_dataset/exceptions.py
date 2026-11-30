@@ -160,27 +160,3 @@ class UnverifiedOraclePlan(DataclassException):
 
     def suggest_correction(self) -> str:
         return "Fix the template that wrote the plan, or the verifier rule it breaks."
-
-
-# %% export
-@dataclass(kw_only=True)
-class TokenBudgetExceeded(DataclassException):
-    """
-    Raised when a record has more tokens than the model's context holds.
-    """
-
-    token_count: int
-    """
-    The tokens of the record.
-    """
-
-    token_budget: int
-    """
-    The most tokens a record may have.
-    """
-
-    def error_message(self) -> str:
-        return f"A record has {self.token_count} tokens, over the budget of {self.token_budget}."
-
-    def suggest_correction(self) -> str:
-        return "Shorten the map shown in the prompt, or raise the token budget."

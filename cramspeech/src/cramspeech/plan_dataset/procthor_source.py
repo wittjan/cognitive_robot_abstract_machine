@@ -81,7 +81,7 @@ from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.world_source import WorldSource
-from typing_extensions import Any, Callable, Self, Sequence
+from typing_extensions import Any, Callable, Iterator, Self, Sequence
 
 
 # %% ProcTHOR vocabulary
@@ -646,18 +646,17 @@ class MeshlessProcthorWorldSource(WorldSource):
     """
 
     @classmethod
-    def read_houses(cls, *, file_path: Path) -> list[Self]:
+    def read_houses(cls, *, file_path: Path) -> Iterator[Self]:
         """
         :param file_path: A JSON Lines file of houses, compressed with gzip if it ends
             in ``.gz``.
-        :return: One source per house of the file, in file order.
+        :return: One source per house of the file, in file order, each read only when
+            it is asked for.
         """
         opener = gzip.open if file_path.suffix == CompressionSuffix.GZIP else open
         with opener(file_path, "rt") as lines:
-            return [
-                cls(name=f"house_{index}", house=json.loads(line))
-                for index, line in enumerate(lines)
-            ]
+            for index, line in enumerate(lines):
+                yield cls(name=f"house_{index}", house=json.loads(line))
 
     @classproperty
     @memoize

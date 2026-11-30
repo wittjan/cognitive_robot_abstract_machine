@@ -7,7 +7,8 @@ leaves a focus, such as a found person, that the follow-up part acts on.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from enum import Enum, StrEnum
 from functools import cached_property
 from random import Random
@@ -29,7 +30,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     TrashCan,
     Vegetable,
 )
-from typing_extensions import Generic, Sequence, TypeVar
+from typing_extensions import Generic, Hashable, Sequence, TypeVar
 
 from cramspeech.plan_dataset.plan_language import (
     CloseStep,
@@ -276,6 +277,44 @@ class CommandKind(StrEnum):
     """
     Close a piece of furniture that stands open.
     """
+
+
+# %% balance
+Choice = TypeVar("Choice", bound=Hashable)
+
+
+@dataclass(kw_only=True)
+class ChoiceBalance(Generic[Choice], SubClassSafeGeneric):
+    """
+    How often each choice went into a dataset, so that the rarest choices are tried
+    first and every choice ends up about as often as its weight asks.
+    """
+
+    counts: Counter[Choice] = field(default_factory=Counter)
+    """
+    How often each choice was made.
+    """
+
+    weights: dict[Choice, int] = field(default_factory=dict)
+    """
+    How many times as often as an unlisted choice each listed choice is wanted.
+    """
+
+    def order_rarest_first(
+        self, *, options: Sequence[Choice], random_number_generator: Random
+    ) -> list[Choice]:
+        """
+        :param options: The choices to order.
+        :param random_number_generator: Breaks ties.
+        :return: The options, the ones made least often for their weight first.
+        """
+        return sorted(
+            options,
+            key=lambda option: (
+                self.counts[option] / self.weights.get(option, 1),
+                random_number_generator.random(),
+            ),
+        )
 
 
 class UtteranceStyle(StrEnum):
@@ -774,6 +813,11 @@ class CommandWriter:
     random_number_generator: Random
     """
     Chooses among the options.
+    """
+
+    kind_balance: ChoiceBalance[CommandKind] = field(default_factory=ChoiceBalance)
+    """
+    The command kinds written so far, the rarest of which are written first.
     """
 
     @classproperty
@@ -1386,51 +1430,34 @@ class GoToLocationTemplate(CommandTemplate[NoFocus, LocationFocus]):
     Go to a room or a piece of furniture, then do something there.
     """
 
-    @staticmethod
-    def holds_something_to_find(*, writer: CommandWriter, location: str) -> bool:
-        """
-        :param writer: Knows the truth.
-        :param location: A room or furniture.
-        :return: Whether a guest waits there or the robot sees an object there.
-        """
-        truth_state = writer.context.truth_state
-        return any(
-            person.name != PersonName.OPERATOR
-            for person in PlanVerifier.people_at_robot(
-                scene=writer.context.scene,
-                state=replace(truth_state, robot_location=location),
-            )
-        ) or bool(
-            writer.object_words(
-                location=location,
-                state=truth_state,
-                with_label=True,
-                with_category=False,
-            )
-        )
-
     def write_part(
         self, *, writer: CommandWriter, focus: NoFocus
     ) -> CommandPart | None:
-        location = writer.choose(
-            options=[
-                location
-                for location in writer.spoken_locations
-                if self.holds_something_to_find(
-                    writer=writer, location=location.identifier
+        # The rarest follow-up is chosen before the location, since far more locations
+        # hold objects than guests.
+        for follow_up in CommandTemplateRegistry.templates_needing(
+            focus_type=LocationFocus, writer=writer
+        ):
+            location = writer.choose(
+                options=[
+                    location
+                    for location in writer.spoken_locations
+                    if follow_up.write_part(
+                        writer=writer, focus=LocationFocus(location=location.identifier)
+                    )
+                    is not None
+                ]
+            )
+            if location is not None:
+                return CommandPart(
+                    kind=self.kind,
+                    utterance=f"{writer.say_verb(verb=Verb.GO)} to the "
+                    f"{writer.location_phrases[location.identifier]} then",
+                    steps=(NavigateToLocationStep(location_name=location.identifier),),
+                    referenced_entity_identifiers=frozenset({location.identifier}),
+                    focus=LocationFocus(location=location.identifier),
                 )
-            ]
-        )
-        if location is None:
-            return None
-        return CommandPart(
-            kind=self.kind,
-            utterance=f"{writer.say_verb(verb=Verb.GO)} to the "
-            f"{writer.location_phrases[location.identifier]} then",
-            steps=(NavigateToLocationStep(location_name=location.identifier),),
-            referenced_entity_identifiers=frozenset({location.identifier}),
-            focus=LocationFocus(location=location.identifier),
-        )
+        return None
 
 
 @dataclass(kw_only=True)
@@ -1540,19 +1567,23 @@ class FindObjectInRoomTemplate(CommandTemplate[NoFocus, ObjectFocus]):
     def write_part(
         self, *, writer: CommandWriter, focus: NoFocus
     ) -> CommandPart | None:
-        room = writer.choose(options=writer.spoken_rooms)
-        if room is None:
-            return None
-        mention = writer.choose_object_to_find(location=room.identifier)
+        mention = writer.choose(
+            options=[
+                mention
+                for room in writer.spoken_rooms
+                if (mention := writer.choose_object_to_find(location=room.identifier))
+                is not None
+            ]
+        )
         if mention is None:
             return None
         return CommandPart(
             kind=self.kind,
             utterance=f"{writer.say_verb(verb=Verb.FIND)} "
             f"{writer.write_indefinite_noun_phrase(label=mention.argument)} in the "
-            f"{writer.location_phrases[room.identifier]} then",
+            f"{writer.location_phrases[mention.location]} then",
             steps=(
-                NavigateToLocationStep(location_name=room.identifier),
+                NavigateToLocationStep(location_name=mention.location),
                 FindObjectStep(object_name=mention.argument),
             ),
             referenced_entity_identifiers=mention.identifiers,
@@ -2481,14 +2512,23 @@ class CommandTemplateRegistry:
         return {template.kind: template for template in templates}
 
     @classmethod
-    def templates_needing(cls, *, focus_type: type[Focus]) -> list[CommandTemplate]:
+    def templates_needing(
+        cls, *, focus_type: type[Focus], writer: CommandWriter
+    ) -> list[CommandTemplate]:
         """
         :param focus_type: What a part of a command leaves to the next.
-        :return: The templates that act on it, which are the main templates for
-            :class:`NoFocus`.
+        :param writer: Knows which command kinds were written least.
+        :return: The templates that act on it, the rarest kinds first, which are the
+            main templates for :class:`NoFocus`.
         """
         return [
-            template
-            for template in cls.templates.values()
-            if template.needed_focus_type is focus_type
+            cls.templates[kind]
+            for kind in writer.kind_balance.order_rarest_first(
+                options=[
+                    template.kind
+                    for template in cls.templates.values()
+                    if template.needed_focus_type is focus_type
+                ],
+                random_number_generator=writer.random_number_generator,
+            )
         ]

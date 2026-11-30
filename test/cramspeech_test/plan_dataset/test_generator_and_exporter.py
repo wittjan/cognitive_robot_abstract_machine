@@ -4,17 +4,19 @@ Generating episodes, formatting them and exporting them as a dataset.
 
 from __future__ import annotations
 
+import gzip
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from random import Random
 
 import pytest
-from cramspeech.plan_dataset.exceptions import TokenBudgetExceeded
 from cramspeech.plan_dataset.exporter import (
     DatasetExportConfiguration,
     DatasetExporter,
     OutputFileName,
+    ProcthorHouseFile,
 )
 from cramspeech.plan_dataset.formatting import (
     ChatMessage,
@@ -24,11 +26,12 @@ from cramspeech.plan_dataset.formatting import (
     SingleTurnMapPromptFormatter,
 )
 from cramspeech.plan_dataset.generator import EpisodeGenerator
-from cramspeech.plan_dataset.manifest import DatasetManifest
+from cramspeech.plan_dataset.manifest import DatasetManifest, SplitSummary
 from cramspeech.plan_dataset.plan_language import (
     InstructionPlan,
     PersonName,
     PickUpStep,
+    PlanAction,
 )
 from cramspeech.plan_dataset.scene import (
     GeneralPurposeServiceRobotScene,
@@ -47,8 +50,11 @@ from cramspeech.plan_dataset.state import (
     SituationPerturber,
 )
 from cramspeech.plan_dataset.templates import (
+    ChoiceBalance,
     CommandKind,
+    CommandTemplateRegistry,
     CommandWriter,
+    NoFocus,
     UtteranceStyle,
 )
 from krrood.adapters.json_serializer import to_json
@@ -106,7 +112,9 @@ def test_the_prompt_prints_exactly_the_revealed_identifiers(
     as revealed.
     """
     episode = EpisodeGenerator().generate_episode(
-        context=house_context, random_number_generator=Random(0)
+        context=house_context,
+        random_number_generator=Random(0),
+        kind_balance=ChoiceBalance(),
     )
     assert episode is not None
 
@@ -124,13 +132,25 @@ def test_the_prompt_prints_exactly_the_revealed_identifiers(
 def export(*, output_directory: Path, token_budget: int = 2048) -> DatasetManifest:
     """
     :return: The manifest of an export of the fixture houses and the other maps, counted
-        by a tokenizer that counts words.
+        by a tokenizer that counts words. The training archive file holds the first
+        house twice, and the validation and test files both hold the second house.
     """
+    first_house, second_house = HouseFile.HANDMADE_HOUSES.read_text().splitlines()
+    houses_per_file = {
+        ProcthorHouseFile.TRAIN: (first_house, first_house),
+        ProcthorHouseFile.VALIDATION: (second_house,),
+        ProcthorHouseFile.TEST: (second_house,),
+    }
+    output_directory.mkdir(parents=True, exist_ok=True)
+    for house_file, houses in houses_per_file.items():
+        with gzip.open(output_directory / house_file, "wt") as archive:
+            archive.write("".join(f"{house}\n" for house in houses))
     configuration = DatasetExportConfiguration(
-        house_file=HouseFile.HANDMADE_HOUSES,
+        house_directory=output_directory,
         output_directory=output_directory,
         tokenizer_model_path=Path("not_read.gguf"),
         records_per_house=4,
+        records_per_out_of_distribution_map=4,
         token_budget=token_budget,
     )
     exporter = DatasetExporter(configuration=configuration)
@@ -138,55 +158,117 @@ def export(*, output_directory: Path, token_budget: int = 2048) -> DatasetManife
     return exporter.export_dataset()
 
 
+def summaries_by_file(
+    *, manifest: DatasetManifest
+) -> dict[OutputFileName, SplitSummary]:
+    """
+    :return: The summary of each file of records.
+    """
+    return {
+        OutputFileName.TRAIN: manifest.train,
+        OutputFileName.VALIDATION: manifest.validation,
+        OutputFileName.TEST: manifest.test,
+        OutputFileName.TEST_OUT_OF_DISTRIBUTION: manifest.test_out_of_distribution,
+    }
+
+
+def read_records(*, path: Path) -> list[list[dict[str, str]]]:
+    """
+    :return: The messages of each record of a file of records.
+    """
+    return [
+        json.loads(line)[ChatRecordKey.MESSAGES]
+        for line in path.read_text().splitlines()
+    ]
+
+
 def test_every_exported_record_is_a_verified_plan_on_what_its_prompt_shows(
     tmp_path: Path,
 ) -> None:
     """
-    Each record of the training file ends in a plan that parses back to the same text
-    and names only identifiers the user's turn prints.
+    Each record ends in a plan that parses back to the same text and names only
+    identifiers the user's turn prints.
     """
     manifest = export(output_directory=tmp_path)
 
-    records = [
-        json.loads(line)[ChatRecordKey.MESSAGES]
-        for line in (tmp_path / OutputFileName.TRAIN).read_text().splitlines()
-    ]
-    assert len(records) == manifest.train.record_count
-    for messages in records:
-        user_turn = messages[1][ChatMessageKey.CONTENT]
-        plan_text = messages[-1][ChatMessageKey.CONTENT]
-        plan = InstructionPlan.from_python_text(text=plan_text)
-        assert plan.to_python_text() == plan_text
-        assert set(re.findall(r"[a-z_]+_\d+", plan_text)) <= set(
-            re.findall(r"[a-z_]+_\d+", user_turn)
-        )
+    for file_name in summaries_by_file(manifest=manifest):
+        for messages in read_records(path=tmp_path / file_name):
+            user_turn = messages[1][ChatMessageKey.CONTENT]
+            plan_text = messages[-1][ChatMessageKey.CONTENT]
+            plan = InstructionPlan.from_python_text(text=plan_text)
+            assert plan.to_python_text() == plan_text
+            assert set(re.findall(r"[a-z_]+_\d+", plan_text)) <= set(
+                re.findall(r"[a-z_]+_\d+", user_turn)
+            )
 
 
 def test_the_manifest_counts_what_was_written(tmp_path: Path) -> None:
     """
-    The manifest holds the number of records of each file and the tokens of the longest
-    record as the tokenizer counts them in the ChatML text.
+    The manifest holds, for each file, the number of records, their tokens as the
+    tokenizer counts them in the ChatML text, and the steps of each action.
     """
     manifest = export(output_directory=tmp_path)
 
-    token_counts = []
-    for file_name in (OutputFileName.TRAIN, OutputFileName.TEST_OUT_OF_DISTRIBUTION):
-        for line in (tmp_path / file_name).read_text().splitlines():
-            chatml_text = "".join(
-                ChatMessage(
-                    role=ChatRole(message[ChatMessageKey.ROLE]),
-                    content=message[ChatMessageKey.CONTENT],
-                ).to_chatml_text()
-                for message in json.loads(line)[ChatRecordKey.MESSAGES]
+    for file_name, summary in summaries_by_file(manifest=manifest).items():
+        records = read_records(path=tmp_path / file_name)
+        token_counts = [
+            len(
+                "".join(
+                    ChatMessage(
+                        role=ChatRole(message[ChatMessageKey.ROLE]),
+                        content=message[ChatMessageKey.CONTENT],
+                    ).to_chatml_text()
+                    for message in messages
+                ).split()
             )
-            token_counts.append(len(chatml_text.split()))
-    assert max(token_counts) == max(
-        manifest.train.maximum_token_count,
-        manifest.test_out_of_distribution.maximum_token_count,
-    )
+            for messages in records
+        ]
+        action_counts = Counter(
+            step.action_name
+            for messages in records
+            for step in InstructionPlan.from_python_text(
+                text=messages[-1][ChatMessageKey.CONTENT]
+            ).steps
+        )
+        assert summary.record_count == len(records)
+        assert summary.maximum_token_count == max(token_counts, default=0)
+        assert summary.mean_token_count == sum(token_counts) / max(len(records), 1)
+        assert summary.action_counts == {
+            action.value: action_counts[action] for action in PlanAction
+        }
+        assert sum(summary.situation_counts.values()) == len(records)
     assert json.loads((tmp_path / OutputFileName.MANIFEST).read_text()) == to_json(
         manifest
     )
+
+
+def test_no_house_is_exported_twice_and_no_record_is_written_twice(
+    tmp_path: Path,
+) -> None:
+    """
+    A house is exported only in the first split that holds it, once, and no file holds
+    the same user's turn twice.
+    """
+    manifest = export(output_directory=tmp_path)
+
+    assert (manifest.train.map_count, manifest.train.skipped_duplicate_house_count) == (
+        1,
+        1,
+    )
+    assert (
+        manifest.validation.map_count,
+        manifest.validation.skipped_duplicate_house_count,
+    ) == (1, 0)
+    assert (manifest.test.map_count, manifest.test.skipped_duplicate_house_count) == (
+        0,
+        1,
+    )
+    for file_name in summaries_by_file(manifest=manifest):
+        user_turns = [
+            messages[1][ChatMessageKey.CONTENT]
+            for messages in read_records(path=tmp_path / file_name)
+        ]
+        assert len(user_turns) == len(set(user_turns))
 
 
 def test_a_second_export_is_byte_identical(tmp_path: Path) -> None:
@@ -203,12 +285,18 @@ def test_a_second_export_is_byte_identical(tmp_path: Path) -> None:
         ).read_bytes()
 
 
-def test_a_record_over_the_token_budget_stops_the_export(tmp_path: Path) -> None:
+def test_records_over_the_token_budget_are_counted_and_left_out(
+    tmp_path: Path,
+) -> None:
     """
-    A record is gated on its token count, so a budget no record meets raises.
+    A record is gated on its token count, so a budget no record meets leaves every file
+    empty and counts what it left out.
     """
-    with pytest.raises(TokenBudgetExceeded):
-        export(output_directory=tmp_path, token_budget=1)
+    manifest = export(output_directory=tmp_path, token_budget=1)
+
+    for summary in summaries_by_file(manifest=manifest).values():
+        assert summary.record_count == 0
+        assert summary.over_budget_record_count >= summary.map_count
 
 
 # %% data quality regressions
@@ -257,7 +345,9 @@ def test_no_command_names_the_synthetic_apartment_room(
         )
         assert context is not None
         episode = EpisodeGenerator().generate_episode(
-            context=context, random_number_generator=Random(seed)
+            context=context,
+            random_number_generator=Random(seed),
+            kind_balance=ChoiceBalance(),
         )
         if episode is not None:
             assert RoomKind.APARTMENT not in episode.instruction.casefold()
@@ -394,35 +484,6 @@ def test_indefinite_noun_phrase_omits_article_for_plural_and_uncountable_nouns()
     assert CommandWriter.write_indefinite_noun_phrase(label="boots") == "boots"
     assert CommandWriter.write_indefinite_noun_phrase(label="bread") == "bread"
     assert CommandWriter.write_indefinite_noun_phrase(label="apple") == "an apple"
-
-
-def test_exporter_deduplicates_duplicate_houses_and_duplicate_records(
-    tmp_path: Path,
-) -> None:
-    """
-    Duplicate houses in a split are skipped and duplicate prompt records are not
-    written.
-    """
-    house_line = HouseFile.HANDMADE_HOUSES.read_text().splitlines()[1]
-    duplicate_house_file = tmp_path / "dup.jsonl"
-    duplicate_house_file.write_text(f"{house_line}\n{house_line}\n")
-    configuration = DatasetExportConfiguration(
-        house_file=duplicate_house_file,
-        output_directory=tmp_path / "out",
-        tokenizer_model_path=Path("not_read.gguf"),
-        records_per_house=4,
-    )
-    exporter = DatasetExporter(configuration=configuration)
-    exporter.tokenizer = LanguageModelCountingWords()
-    manifest = exporter.export_dataset()
-
-    assert manifest.train.record_count <= 4
-    records = [
-        json.loads(line)[ChatRecordKey.MESSAGES]
-        for line in (tmp_path / "out" / OutputFileName.TRAIN).read_text().splitlines()
-    ]
-    user_turns = [messages[1][ChatMessageKey.CONTENT] for messages in records]
-    assert len(user_turns) == len(set(user_turns))
 
 
 # %% the commands of the official generator
@@ -569,6 +630,7 @@ def test_random_episodes_cover_every_command_kind_situation_and_style(
     """
     scenes = (*house_scenes, kitchen_scene)
     random_number_generator = Random(0)
+    kind_balance: ChoiceBalance[CommandKind] = ChoiceBalance()
     episodes = []
     for index in range(300):
         context = SituationPerturber().build_episode_context(
@@ -579,10 +641,13 @@ def test_random_episodes_cover_every_command_kind_situation_and_style(
         if context is None:
             continue
         episode = EpisodeGenerator().generate_episode(
-            context=context, random_number_generator=random_number_generator
+            context=context,
+            random_number_generator=random_number_generator,
+            kind_balance=kind_balance,
         )
         if episode is not None:
             episodes.append(episode)
+            kind_balance.counts.update(episode.command_kinds)
 
     assert {kind for episode in episodes for kind in episode.command_kinds} == set(
         CommandKind
@@ -601,3 +666,63 @@ def test_random_episodes_cover_every_command_kind_situation_and_style(
             for identifier in episode.referenced_entity_identifiers
             if context.truth_state.object_locations.get(identifier) in floors
         }
+
+
+# %% balance
+@pytest.mark.parametrize(
+    "rarest_kinds",
+    [
+        *(
+            (kind,)
+            for kind, template in CommandTemplateRegistry.templates.items()
+            if template.needed_focus_type is NoFocus
+            and kind is not CommandKind.CLOSE_LOCATION
+        ),
+        (CommandKind.GO_TO_LOCATION, CommandKind.FIND_DESCRIBED_PERSON),
+        (CommandKind.GO_TO_LOCATION, CommandKind.MEET_NAMED_PERSON),
+    ],
+    ids=lambda kinds: "-".join(kinds),
+)
+def test_the_generator_starts_with_the_rarest_kinds(
+    rarest_kinds: tuple[CommandKind, ...], household_context: EpisodeContext
+) -> None:
+    """
+    An episode starts with the command kinds the dataset holds least, down to the
+    follow-up.
+
+    Closing is left out, since the household's clean map shows nothing open.
+    """
+    kind_balance = ChoiceBalance(
+        counts=Counter({kind: 1 for kind in CommandKind if kind not in rarest_kinds})
+    )
+
+    episodes = [
+        EpisodeGenerator().generate_episode(
+            context=household_context,
+            random_number_generator=Random(seed),
+            kind_balance=kind_balance,
+        )
+        for seed in range(10)
+    ]
+
+    assert [
+        episode.command_kinds[: len(rarest_kinds)]
+        for episode in episodes
+        if episode is not None
+    ] == [rarest_kinds] * len(episodes)
+
+
+def test_a_choice_is_rarest_relative_to_its_weight() -> None:
+    """
+    A choice wanted three times as often comes first until it was made three times as
+    often as the others.
+    """
+    balance = ChoiceBalance(
+        counts=Counter({SituationKind.CLEAN_MAP: 5, SituationKind.OPEN_CONTAINER: 2}),
+        weights={SituationKind.CLEAN_MAP: 3},
+    )
+
+    assert balance.order_rarest_first(
+        options=[SituationKind.OPEN_CONTAINER, SituationKind.CLEAN_MAP],
+        random_number_generator=Random(0),
+    ) == [SituationKind.CLEAN_MAP, SituationKind.OPEN_CONTAINER]

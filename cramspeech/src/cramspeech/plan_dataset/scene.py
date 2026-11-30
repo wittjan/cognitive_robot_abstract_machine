@@ -30,6 +30,7 @@ from semantic_digital_twin.semantic_annotations.natural_language import (
     NaturalLanguageWithTypeDescription,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Bed,
     CoffeeMachine,
     Door,
     DoubleDoor,
@@ -238,6 +239,11 @@ class GeneralPurposeServiceRobotScene:
     The identifiers of the furniture that carries objects on a supporting surface.
     """
 
+    seat_place_identifiers: frozenset[str]
+    """
+    The identifiers of the furniture a person sits on.
+    """
+
     @cached_property
     def location_identifiers(self) -> frozenset[str]:
         """
@@ -257,20 +263,26 @@ class GeneralPurposeServiceRobotScene:
         )
 
     @cached_property
-    def uniquely_labelled_rooms(self) -> tuple[SceneRoom, ...]:
+    def bed_place_identifiers(self) -> frozenset[str]:
         """
-        The rooms no other room or furniture shares a label with.
+        The identifiers of the beds.
         """
-        return tuple(room for room in self.rooms if self.label_counts[room.label] == 1)
+        label = EntityNamer().name_entity(type_name=Bed.__name__).label
+        return frozenset(
+            place.identifier for place in self.furniture if place.label == label
+        )
 
     @cached_property
-    def uniquely_labelled_furniture(self) -> tuple[ScenePlace, ...]:
+    def person_place_identifiers(self) -> frozenset[str]:
         """
-        The furniture no other room or furniture shares a label with.
+        The identifiers of the furniture a person sits on, lies on or stands at: seats,
+        beds and surfaces that do not open.
         """
-        return tuple(
-            place for place in self.furniture if self.label_counts[place.label] == 1
-        )
+        return (
+            self.seat_place_identifiers
+            | self.bed_place_identifiers
+            | self.supporting_surface_place_identifiers
+        ) - self.openable_place_identifiers
 
     @classmethod
     def from_world(cls, *, world: World) -> GeneralPurposeServiceRobotScene:
@@ -418,6 +430,11 @@ class SceneReader:
                 for place, annotation in zip(furniture, furniture_annotations)
                 if isinstance(annotation, HasSupportingSurface)
                 and not isinstance(annotation, TrashCan)
+            ),
+            seat_place_identifiers=frozenset(
+                place.identifier
+                for place, annotation in zip(furniture, furniture_annotations)
+                if isinstance(annotation, HasSeatPlaces)
             ),
         )
 

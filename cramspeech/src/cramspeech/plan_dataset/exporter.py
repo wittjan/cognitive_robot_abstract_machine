@@ -27,16 +27,12 @@ from typing_extensions import Sequence
 
 from cramspeech.plan_dataset.exceptions import TokenBudgetExceeded, UnverifiedOraclePlan
 from cramspeech.plan_dataset.formatting import ChatRole, SingleTurnMapPromptFormatter
-from cramspeech.plan_dataset.generator import EpisodeGenerator
+from cramspeech.plan_dataset.generator import EpisodeGenerator, GeneratedEpisode
 from cramspeech.plan_dataset.manifest import DatasetManifest, SplitSummary
 from cramspeech.plan_dataset.plan_language import InstructionPlan
 from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
-from cramspeech.plan_dataset.state import (
-    EpisodeContext,
-    SituationKind,
-    SituationPerturber,
-)
+from cramspeech.plan_dataset.state import SituationKind, SituationPerturber
 from cramspeech.plan_dataset.verifier import PlanVerifier
 
 
@@ -281,14 +277,17 @@ class DatasetExporter:
                     break
                 context = self.perturber.build_episode_context(
                     scene=scene,
-                    situation=SituationKind.CLEAN_MAP,
+                    situation=random_number_generator.choice(list(SituationKind)),
                     random_number_generator=random_number_generator,
                 )
-                if not self.generator.feasible_templates(context=context):
+                if context is None:
                     continue
-                record = self.write_record(
+                episode = self.generator.generate_episode(
                     context=context, random_number_generator=random_number_generator
                 )
+                if episode is None:
+                    continue
+                record = self.write_record(episode=episode)
                 if record.user_turn in seen_user_turns:
                     continue
                 seen_user_turns.add(record.user_turn)
@@ -304,19 +303,14 @@ class DatasetExporter:
             ),
         )
 
-    def write_record(
-        self, *, context: EpisodeContext, random_number_generator: Random
-    ) -> ExportedRecord:
+    def write_record(self, *, episode: GeneratedEpisode) -> ExportedRecord:
         """
-        :param context: The map and states of the record.
-        :param random_number_generator: Chooses the command and phrasing.
+        :param episode: The episode the record holds.
         :return: One training record as text and its token count.
         :raises UnverifiedOraclePlan: If the formatted record fails verification.
         :raises TokenBudgetExceeded: If the record has more tokens than the budget.
         """
-        episode = self.generator.generate_episode(
-            context=context, random_number_generator=random_number_generator
-        )
+        context = episode.context
         formatted_episode = self.formatter.format_episode(episode=episode)
         user_turn = next(
             message.content

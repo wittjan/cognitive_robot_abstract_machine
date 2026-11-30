@@ -4,7 +4,7 @@ Fixtures that build the maps the dataset generator tests run on, once per test s
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from random import Random
 
 import pytest
@@ -193,6 +193,7 @@ def household() -> HouseholdScenario:
         supporting_surface_place_identifiers=frozenset(
             {"kitchen_table_1", "sofa_1", "shelf_1", "bed_1"}
         ),
+        seat_place_identifiers=frozenset({"sofa_1", "armchair_1"}),
     )
     truth_state = GeneralPurposeServiceRobotState(
         robot_location="living_room_1",
@@ -253,4 +254,28 @@ def household() -> HouseholdScenario:
                 "charlie",
             }
         ),
+    )
+
+
+@pytest.fixture
+def household_context(household: HouseholdScenario) -> EpisodeContext:
+    """
+    The household as an episode on a clean map, which shows no guests and nothing inside
+    the closed fridge.
+    """
+    truth_state = household.truth_state
+    return EpisodeContext(
+        scene=household.scene,
+        truth_state=truth_state,
+        map_state=replace(
+            SituationPerturber.observe_truth(
+                scene=household.scene, truth_state=truth_state
+            ),
+            people=tuple(
+                person
+                for person in truth_state.people
+                if person.name == PersonName.OPERATOR
+            ),
+        ),
+        situation=SituationKind.CLEAN_MAP,
     )

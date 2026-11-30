@@ -1,26 +1,32 @@
 """
-Generates episodes: a spoken command for a map, with the plan that carries it out,
-verified before anything is written.
+Generates episodes: a spoken instruction of one to three commands for a map, with the
+plan that carries it out, verified before anything is written.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from random import Random
+import string
 
-from cramspeech.plan_dataset.exceptions import (
-    NoFeasibleCommandTemplate,
-    UnverifiedOraclePlan,
-)
-from cramspeech.plan_dataset.plan_language import InstructionPlan
+from cramspeech.plan_dataset.exceptions import UnverifiedOraclePlan
+from cramspeech.plan_dataset.plan_language import CommandPlan, InstructionPlan
 from cramspeech.plan_dataset.state import EpisodeContext
 from cramspeech.plan_dataset.templates import (
     CommandKind,
-    CommandTemplate,
+    CommandPart,
     CommandTemplateRegistry,
+    CommandWriter,
+    Focus,
+    NoFocus,
     UtteranceStyle,
+    WrittenCommand,
 )
-from cramspeech.plan_dataset.verifier import GoalSpecification, PlanVerifier
+from cramspeech.plan_dataset.verifier import (
+    GoalSpecification,
+    PlanVerifier,
+    VerificationResult,
+)
 
 
 # %% episodes
@@ -35,9 +41,14 @@ class GeneratedEpisode:
     The map and its states.
     """
 
-    command_kind: CommandKind
+    command_kinds: tuple[CommandKind, ...]
     """
-    The kind of command the instruction speaks.
+    The templates that wrote the instruction, in spoken order.
+    """
+
+    utterance_style: UtteranceStyle
+    """
+    How the instruction is worded.
     """
 
     instruction: str
@@ -57,7 +68,7 @@ class GeneratedEpisode:
 
     referenced_entity_identifiers: frozenset[str]
     """
-    The identifiers of the rooms, places and objects the instruction names.
+    The identifiers of the rooms, places, objects and people the instruction names.
     """
 
 
@@ -67,58 +78,246 @@ class EpisodeGenerator:
     Writes verified episodes.
     """
 
-    utterance_style: UtteranceStyle = UtteranceStyle.OFFICIAL
+    maximum_command_count: int = 3
     """
-    How the instructions are worded.
+    The most commands one instruction chains.
     """
 
-    @staticmethod
-    def feasible_templates(*, context: EpisodeContext) -> tuple[CommandTemplate, ...]:
-        """
-        :param context: The map of the episode and its states.
-        :return: The command templates that can be written in this context.
-        """
-        return tuple(
-            template
-            for template in CommandTemplateRegistry.templates
-            if template.is_feasible(context=context)
-        )
+    attempts_per_command: int = 20
+    """
+    How many chains of templates are tried before a command counts as impossible.
+    """
+
+    reversed_order_probability: float = 0.5
+    """
+    How likely two commands are spoken with the one the robot does first last.
+    """
 
     def generate_episode(
         self, *, context: EpisodeContext, random_number_generator: Random
-    ) -> GeneratedEpisode:
+    ) -> GeneratedEpisode | None:
         """
         :param context: The map of the episode and its states.
-        :param random_number_generator: Chooses the template and what it names.
-        :return: An episode with one command, whose plan verifies on the truth with
-            every identifier the map shows counted as revealed.
-        :raises NoFeasibleCommandTemplate: If no template can be written in the map.
-        :raises UnverifiedOraclePlan: If the plan a template wrote does not verify.
+        :param random_number_generator: Chooses the commands, what they name and how
+            they are worded.
+        :return: An episode whose commands name disjoint entities and whose plan
+            verifies on the truth, or none if the map allows no command or the chained
+            commands interfere.
         """
-        feasible_templates = self.feasible_templates(context=context)
-        if not feasible_templates:
-            raise NoFeasibleCommandTemplate()
-        template = random_number_generator.choice(feasible_templates)
-        command = template.write_command(
-            context=context,
-            utterance_style=self.utterance_style,
+        writer = CommandWriter(
+            context=context, random_number_generator=random_number_generator
+        )
+        commands: list[WrittenCommand] = []
+        used_identifiers: frozenset[str] = frozenset()
+        for _ in range(random_number_generator.randint(1, self.maximum_command_count)):
+            command = self.write_random_command(
+                writer=writer,
+                used_identifiers=used_identifiers,
+                required_identifier=(
+                    None if commands else context.changed_entity_identifier
+                ),
+            )
+            if command is None:
+                break
+            commands.append(command)
+            used_identifiers |= command.referenced_entity_identifiers
+        if not commands:
+            return None
+        utterance_style = random_number_generator.choice(list(UtteranceStyle))
+        instruction = self.word_instruction(
+            utterances=[command.instruction for command in commands],
+            utterance_style=utterance_style,
             random_number_generator=random_number_generator,
         )
-        plan = InstructionPlan(commands=(command.plan,))
-        result = PlanVerifier().verify_plan(
-            plan_text=plan.to_python_text(),
-            scene=context.scene,
-            truth_state=context.truth_state,
-            goals=command.goals,
-            revealed_entity_identifiers=context.revealed_entity_identifiers,
+        plan = InstructionPlan(commands=tuple(command.plan for command in commands))
+        goals = tuple(goal for command in commands for goal in command.goals)
+        if not self.verify(
+            context=context, instruction=instruction, plan=plan, goals=goals
+        ).is_verified:
+            return None
+        return GeneratedEpisode(
+            context=context,
+            command_kinds=tuple(kind for command in commands for kind in command.kinds),
+            utterance_style=utterance_style,
+            instruction=instruction,
+            plan=plan,
+            goals=goals,
+            referenced_entity_identifiers=used_identifiers,
+        )
+
+    def write_random_command(
+        self,
+        *,
+        writer: CommandWriter,
+        used_identifiers: frozenset[str],
+        required_identifier: str | None,
+    ) -> WrittenCommand | None:
+        """
+        :param writer: Chooses what the command names.
+        :param used_identifiers: The entities earlier commands of the instruction name.
+        :param required_identifier: An entity the command must name, or none.
+        :return: A command naming the required entity and none of the used ones, or
+            none if every attempt found no such command.
+        """
+        for _ in range(self.attempts_per_command):
+            command = self.write_random_parts(writer=writer)
+            if (
+                command is not None
+                and not command.referenced_entity_identifiers & used_identifiers
+                and (
+                    required_identifier is None
+                    or required_identifier in command.referenced_entity_identifiers
+                )
+            ):
+                return command
+        return None
+
+    def write_random_parts(self, *, writer: CommandWriter) -> WrittenCommand | None:
+        """
+        :param writer: Chooses what the command names.
+        :return: A command from a random main template, each part followed by the
+            first follow-up in random order the map allows, or none if the main
+            template or no follow-up can be written.
+        """
+        random_number_generator = writer.random_number_generator
+        candidates = [
+            random_number_generator.choice(
+                CommandTemplateRegistry.templates_needing(focus_type=NoFocus)
+            )
+        ]
+        focus: Focus = NoFocus()
+        parts = []
+        while candidates:
+            written = next(
+                (
+                    (template, part)
+                    for template in candidates
+                    if (part := template.write_part(writer=writer, focus=focus))
+                    is not None
+                ),
+                None,
+            )
+            if written is None:
+                return None
+            template, part = written
+            parts.append(part)
+            focus = part.focus
+            follow_ups = CommandTemplateRegistry.templates_needing(
+                focus_type=template.left_focus_type
+            )
+            candidates = (
+                []
+                if template.left_focus_type is NoFocus
+                else random_number_generator.sample(follow_ups, k=len(follow_ups))
+            )
+        return self.assemble_command(writer=writer, parts=parts)
+
+    def write_command(
+        self, *, writer: CommandWriter, kinds: tuple[CommandKind, ...]
+    ) -> WrittenCommand | None:
+        """
+        :param writer: Chooses what the command names.
+        :param kinds: A main template and its follow-ups, each acting on the focus the
+            one before leaves.
+        :return: The command, or none if the map offers nothing a template can name.
+        :raises UnverifiedOraclePlan: If the plan the templates wrote does not verify.
+        """
+        focus: Focus = NoFocus()
+        parts = []
+        for kind in kinds:
+            part = CommandTemplateRegistry.templates[kind].write_part(
+                writer=writer, focus=focus
+            )
+            if part is None:
+                return None
+            parts.append(part)
+            focus = part.focus
+        return self.assemble_command(writer=writer, parts=parts)
+
+    def assemble_command(
+        self, *, writer: CommandWriter, parts: list[CommandPart]
+    ) -> WrittenCommand:
+        """
+        :param writer: Knows the map of the episode.
+        :param parts: A main part and its follow-ups.
+        :return: The command the parts say together.
+        :raises UnverifiedOraclePlan: If the plan the parts wrote does not verify.
+        """
+        instruction = " ".join(part.utterance for part in parts)
+        plan = CommandPlan(steps=tuple(step for part in parts for step in part.steps))
+        goals = tuple(goal for part in parts for goal in part.goals)
+        result = self.verify(
+            context=writer.context,
+            instruction=instruction,
+            plan=InstructionPlan(commands=(plan,)),
+            goals=goals,
         )
         if not result.is_verified:
             raise UnverifiedOraclePlan(plan_text=plan.to_python_text(), result=result)
-        return GeneratedEpisode(
-            context=context,
-            command_kind=template.kind,
-            instruction=command.instruction,
+        return WrittenCommand(
+            instruction=instruction,
             plan=plan,
-            goals=command.goals,
-            referenced_entity_identifiers=command.referenced_entity_identifiers,
+            goals=goals,
+            referenced_entity_identifiers=frozenset(
+                identifier
+                for part in parts
+                for identifier in part.referenced_entity_identifiers
+            ),
+            kinds=tuple(part.kind for part in parts),
         )
+
+    @staticmethod
+    def verify(
+        *,
+        context: EpisodeContext,
+        instruction: str,
+        plan: InstructionPlan,
+        goals: tuple[GoalSpecification, ...],
+    ) -> VerificationResult:
+        """
+        :param context: The map of the episode and its states.
+        :param instruction: What the operator says.
+        :param plan: The plan for the instruction.
+        :param goals: What the plan must achieve.
+        :return: How the plan fares on the truth, with what the map shows and the names
+            the instruction says counted as revealed.
+        """
+        return PlanVerifier().verify_plan(
+            plan_text=plan.to_python_text(),
+            scene=context.scene,
+            truth_state=context.truth_state,
+            goals=goals,
+            revealed_entity_identifiers=context.revealed_entity_identifiers
+            | context.spoken_person_names(instruction=instruction),
+        )
+
+    def word_instruction(
+        self,
+        *,
+        utterances: list[str],
+        utterance_style: UtteranceStyle,
+        random_number_generator: Random,
+    ) -> str:
+        """
+        :param utterances: The spoken commands in the order the robot carries them out.
+        :param utterance_style: How to word the instruction.
+        :param random_number_generator: Chooses the connectors.
+        :return: The commands joined into one instruction. Two commands may be spoken
+            in reverse order, with *but first* before the one the robot does first.
+        """
+        if (
+            len(utterances) == 2
+            and random_number_generator.random() < self.reversed_order_probability
+        ):
+            sentence = f"{utterances[1]}, but first {utterances[0]}"
+        elif len(utterances) == 3:
+            sentence = (
+                f"{utterances[0]}, then {utterances[1]}, and finally {utterances[2]}"
+            )
+        else:
+            sentence = ", then ".join(utterances)
+        if utterance_style is UtteranceStyle.TRANSCRIBED_LOWERCASE:
+            return sentence.casefold().translate(
+                str.maketrans("", "", string.punctuation)
+            )
+        return sentence[0].upper() + sentence[1:]

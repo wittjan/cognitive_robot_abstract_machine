@@ -139,19 +139,6 @@ class UnknownPlanStep(DataclassException):
 
 # %% episodes
 @dataclass(kw_only=True)
-class NoFeasibleCommandTemplate(DataclassException):
-    """
-    Raised when no command template can be written in an episode context.
-    """
-
-    def error_message(self) -> str:
-        return "No command template is feasible in this scene."
-
-    def suggest_correction(self) -> str:
-        return "Add a template that the scene allows, or use a scene with more places."
-
-
-@dataclass(kw_only=True)
 class UnverifiedOraclePlan(DataclassException):
     """
     Raised when the plan a template wrote does not verify, which is a bug of the

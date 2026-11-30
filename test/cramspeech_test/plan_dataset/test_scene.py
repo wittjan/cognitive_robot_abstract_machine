@@ -11,10 +11,7 @@ from cramspeech.plan_dataset.scene import (
     EntityNamer,
     GeneralPurposeServiceRobotScene,
     RoomKind,
-    SceneObject,
-    ScenePlace,
     SceneReader,
-    SceneRoom,
 )
 from cramspeech.plan_dataset.state import SituationPerturber
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -195,7 +192,6 @@ def test_kitchen_environment_filters_part_whole_furniture_subparts(
     labels = {place.label for place in kitchen_scene.furniture}
 
     assert len(counter_tops) == 1
-    assert counter_tops[0] in kitchen_scene.uniquely_labelled_furniture
     assert len(kitchen_scene.furniture) == 18
     assert {
         label_of(annotation_class=Sink),
@@ -225,47 +221,6 @@ def test_room_with_walls_and_doors_uses_room_type() -> None:
     scene = GeneralPurposeServiceRobotScene.from_world(world=world)
 
     assert scene.rooms[0].kind is RoomKind.KITCHEN
-
-
-def test_furniture_sharing_label_with_object_is_not_uniquely_labelled() -> None:
-    """
-    Furniture that shares its label with a pickupable object is excluded from uniquely
-    labelled furniture.
-    """
-    scene = GeneralPurposeServiceRobotScene(
-        rooms=(
-            SceneRoom(
-                identifier="living_room_1",
-                label="living room",
-                kind=RoomKind.LIVING_ROOM,
-            ),
-        ),
-        furniture=(
-            ScenePlace(
-                identifier="box_1",
-                label="box",
-                room_identifier="living_room_1",
-            ),
-        ),
-        floors=(
-            ScenePlace(
-                identifier="floor_1",
-                label="floor",
-                room_identifier="living_room_1",
-            ),
-        ),
-        objects=(
-            SceneObject(
-                identifier="box_2",
-                label="box",
-                place_identifier="floor_1",
-            ),
-        ),
-        openable_place_identifiers=frozenset(),
-        supporting_surface_place_identifiers=frozenset(),
-    )
-
-    assert scene.uniquely_labelled_furniture == ()
 
 
 # %% ontology categories

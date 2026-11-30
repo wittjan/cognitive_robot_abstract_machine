@@ -7,14 +7,29 @@ from __future__ import annotations
 import pytest
 from cramspeech.plan_dataset.exceptions import MalformedPlanStatement, UnknownPlanStep
 from cramspeech.plan_dataset.plan_language import (
+    CloseStep,
     CommandPlan,
+    CountObjectsStep,
+    CountPeopleStep,
+    FindObjectStep,
+    FindOutStep,
+    FindPersonStep,
+    FollowStep,
     GiveStep,
+    GuideStep,
     InstructionPlan,
     NavigateToLocationStep,
     NavigateToPersonStep,
+    ObjectSuperlative,
+    OpenStep,
+    PersonFeature,
     PersonName,
     PickUpStep,
+    PlaceStep,
+    PlanAction,
     PlanStep,
+    SayStep,
+    SayToken,
 )
 
 
@@ -95,3 +110,99 @@ def test_step_with_quotes_round_trips() -> None:
     """
     step = PickUpStep(object_name='mug "special"')
     assert PlanStep.parse_call(line=step.render_call()) == step
+
+
+# %% phase 2 steps
+@pytest.mark.parametrize(
+    "step",
+    [
+        OpenStep(location_name="fridge_1"),
+        CloseStep(location_name="fridge_1"),
+        FindObjectStep(object_name="apple"),
+        FindObjectStep(object_name="apple", superlative=ObjectSuperlative.BIGGEST),
+        FindPersonStep(person_descriptor="waving person"),
+        PlaceStep(object_name="apple_1", location_name="dining_table_1"),
+        CountObjectsStep(object_name="mug"),
+        CountPeopleStep(person_descriptor="sitting persons"),
+        FindOutStep(person_name="alice", feature=PersonFeature.POSE),
+        SayStep(text=SayToken.RESULT),
+        SayStep(text="Do you like tea?"),
+        FollowStep(person_name="alice"),
+        FollowStep(person_name="alice", destination="kitchen_1"),
+        GuideStep(person_name="alice", destination="bedroom_1"),
+    ],
+    ids=lambda step: step.render_call(),
+)
+def test_phase2_step_round_trips_through_python_text(step: PlanStep) -> None:
+    """
+    Every Phase 2 step renders to valid Python call syntax and parses back identically.
+    """
+    plan = InstructionPlan(commands=(CommandPlan(steps=(step,)),))
+    rendered = plan.to_python_text()
+
+    parsed_plan = InstructionPlan.from_python_text(text=rendered)
+
+    assert parsed_plan == plan
+
+
+def test_phase2_parses_typed_enum_values_and_covers_all_actions() -> None:
+    """
+    Closed keyword values parse as typed enum members and cover every action and step
+    class.
+    """
+    find_step = PlanStep.parse_call(line='find(object="apple", superlative="thinnest")')
+    find_out_step = PlanStep.parse_call(
+        line='find_out(person="alice", feature="clothing")'
+    )
+    say_token_step = PlanStep.parse_call(line='say(text="<team_affiliation>")')
+    say_literal_step = PlanStep.parse_call(line='say(text="What is your name?")')
+
+    assert isinstance(find_step, FindObjectStep)
+    assert isinstance(find_step.superlative, ObjectSuperlative)
+    assert find_step.superlative is ObjectSuperlative.THINNEST
+    assert isinstance(find_out_step, FindOutStep)
+    assert isinstance(find_out_step.feature, PersonFeature)
+    assert find_out_step.feature is PersonFeature.CLOTHING
+    assert isinstance(say_token_step, SayStep)
+    assert isinstance(say_token_step.text, SayToken)
+    assert say_token_step.text is SayToken.TEAM_AFFILIATION
+    assert isinstance(say_literal_step, SayStep)
+    assert type(say_literal_step.text) is str
+    registered_steps = set(PlanStep.parse_table.values())
+    assert {step_class.action_name for step_class in registered_steps} == set(
+        PlanAction
+    )
+    assert len(registered_steps) == 15
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'find(object="apple", superlative="fastest")',
+        'find_out(person="alice", feature="age")',
+        'open(location="fridge_1", object="apple")',
+        'say(text="<result>", location="kitchen_1")',
+    ],
+)
+def test_invalid_phase2_keyword_values_raise_malformed_statement(line: str) -> None:
+    """
+    Invalid enum arguments and extra keywords raise :class:`MalformedPlanStatement`.
+    """
+    with pytest.raises(MalformedPlanStatement):
+        PlanStep.parse_call(line=line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'find(superlative="biggest", object="apple")',
+        'place(location="table_1", object="apple_1")',
+        'guide(destination="kitchen_1", person="alice")',
+    ],
+)
+def test_non_canonical_first_keyword_raises_unknown_step(line: str) -> None:
+    """
+    Reversed keyword orders and optional-first calls raise :class:`UnknownPlanStep`.
+    """
+    with pytest.raises(UnknownPlanStep):
+        PlanStep.parse_call(line=line)

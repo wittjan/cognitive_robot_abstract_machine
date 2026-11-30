@@ -35,3 +35,18 @@ class HouseFile(PathEnumeration):
     Two small houses written for the tests, not taken from the dataset. The first has a
     toilet holding objects, objects in closed furniture and objects on the floor.
     """
+
+
+# %% GPSR command plans
+class CommandPlanFile(PathEnumeration):
+    """
+    Spoken GPSR commands with the plans that carry them out, kept next to the tests that
+    verify the plans.
+    """
+
+    OFFICIAL_COMMAND_PLANS = Path(__file__).parent / "official_command_plans.json"
+    """
+    One instruction for every command template of the official RoboCup@Home command
+    generator, worded as a person says it, with its plan, its goals and plans that break
+    them, all on the map of the verifier tests.
+    """

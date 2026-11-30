@@ -210,7 +210,7 @@ class GoToLocationTemplate(CommandTemplate):
                 GoalSpecification(
                     action=NavigateToLocationStep,
                     accepted_arguments={
-                        PlanKeyword.LOCATION_NAME: frozenset({destination.identifier})
+                        PlanKeyword.LOCATION: frozenset({destination.identifier})
                     },
                 ),
             ),
@@ -300,10 +300,10 @@ class BringMeObjectFromPlacementTemplate(CommandTemplate):
                 GoalSpecification(
                     action=GiveStep,
                     accepted_arguments={
-                        PlanKeyword.OBJECT_NAME: frozenset(
+                        PlanKeyword.OBJECT: frozenset(
                             scene_object.identifier for scene_object in matching_objects
                         ),
-                        PlanKeyword.PERSON_NAME: frozenset({PersonName.OPERATOR}),
+                        PlanKeyword.PERSON: frozenset({PersonName.OPERATOR}),
                     },
                 ),
             ),

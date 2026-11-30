@@ -4,6 +4,8 @@ Reading the rooms, furniture and objects of a map into a scene.
 
 from __future__ import annotations
 
+from random import Random
+
 from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.plan_dataset.scene import (
     EntityNamer,
@@ -11,11 +13,14 @@ from cramspeech.plan_dataset.scene import (
     RoomKind,
     SceneObject,
     ScenePlace,
+    SceneReader,
     SceneRoom,
 )
+from cramspeech.plan_dataset.state import SituationPerturber
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Apple,
     CoffeeMachine,
     CounterTop,
     Door,
@@ -23,6 +28,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Floor,
     Handle,
     KitchenIsland,
+    Mug,
     Oven,
     Room,
     RoomWithWallsAndDoors,
@@ -260,3 +266,33 @@ def test_furniture_sharing_label_with_object_is_not_uniquely_labelled() -> None:
     )
 
     assert scene.uniquely_labelled_furniture == ()
+
+
+# %% ontology categories
+def test_scene_objects_carry_cram_ontology_category_labels(
+    house_scenes: list[GeneralPurposeServiceRobotScene],
+    kitchen_scene: GeneralPurposeServiceRobotScene,
+) -> None:
+    """
+    Scene objects from loaded maps and object spawning carry CRAM ontology superclass
+    labels derived from semantic annotations.
+    """
+    scene_objects = tuple(
+        scene_object for scene in house_scenes for scene_object in scene.objects
+    )
+    assert any(scene_object.category_labels for scene_object in scene_objects)
+    assert SceneReader.read_category_labels(annotation_type=Apple) == (
+        "fruit",
+        "produce",
+        "food",
+    )
+    assert SceneReader.read_category_labels(annotation_type=Mug) == (
+        "drinking_container",
+        "container",
+        "tableware",
+    )
+    spawned_scene = SituationPerturber().spawn_objects(
+        scene=kitchen_scene, random_number_generator=Random(1)
+    )
+    assert spawned_scene.objects
+    assert all(scene_object.category_labels for scene_object in spawned_scene.objects)

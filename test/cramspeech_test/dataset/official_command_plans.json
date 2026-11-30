@@ -1,0 +1,542 @@
+[
+  {
+    "official_templates": ["goToLoc", "findPrs", "talkInfo"],
+    "instruction": "Go to the bedroom then find the lying person and tell them what day is tomorrow",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"bedroom_1\")",
+      "find(person=\"lying person\")",
+      "say(text=\"<tomorrow>\")"
+    ],
+    "goals": [
+      {"call": "say(text=\"<tomorrow>\")", "person_beside_robot": "bob"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"bedroom_1\")", "say(text=\"<tomorrow>\")"],
+        "failure": "goal_not_satisfied"
+      }
+    ]
+  },
+  {
+    "official_templates": ["goToLoc", "meetName", "followPrsToRoom"],
+    "instruction": "Navigate to the living room then meet Alice and follow her to the kitchen",
+    "spoken_names": ["Alice"],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"Alice\")",
+      "follow(person=\"Alice\", destination=\"kitchen_1\")"
+    ],
+    "goals": [
+      {"call": "follow(person=\"alice\", destination=\"kitchen_1\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"living_room_1\")", "follow(person=\"Alice\", destination=\"kitchen_1\")"],
+        "failure": "person_not_discovered"
+      }
+    ]
+  },
+  {
+    "official_templates": ["goToLoc", "findObj", "takeObj", "placeObjOnPlcmt"],
+    "instruction": "Go to the kitchen then look for an apple and take it and put it on the shelf",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_1\")",
+      "find(object=\"apple\")",
+      "pick_up(object=\"apple\")",
+      "navigate(location=\"shelf_1\")",
+      "place(object=\"apple\", location=\"shelf_1\")"
+    ],
+    "goals": [
+      {"call": "place(object=\"apple_1\", location=\"shelf_1\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"kitchen_1\")", "pick_up(object=\"apple\")"],
+        "failure": "object_not_discovered"
+      }
+    ]
+  },
+  {
+    "official_templates": ["takeObjFromPlcmt", "putObjInTrash"],
+    "instruction": "Take a mug from the kitchen table and throw it in the trash",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "pick_up(object=\"mug_1\")",
+      "navigate(location=\"trash_can_1\")",
+      "place(object=\"mug_1\", location=\"trash_can_1\")"
+    ],
+    "goals": [
+      {"call": "place(object=\"mug_1\", location=\"trash_can_1\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"mug_1\")", "place(object=\"mug_1\", location=\"trash_can_1\")"],
+        "failure": "wrong_location"
+      }
+    ]
+  },
+  {
+    "official_templates": ["takeObjFromPlcmt", "deliverObjToMe"],
+    "instruction": "Fetch an apple from the kitchen table and bring it to me",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "pick_up(object=\"apple_1\")",
+      "navigate(person=\"operator\")",
+      "give(object=\"apple_1\", person=\"operator\")"
+    ],
+    "goals": [
+      {"call": "give(object=\"apple_1\", person=\"operator\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"apple_1\")", "give(object=\"apple_1\", person=\"operator\")"],
+        "failure": "wrong_location"
+      }
+    ]
+  },
+  {
+    "official_templates": ["takeObjFromPlcmt", "deliverObjToPrsInRoom"],
+    "instruction": "Grasp a mug from the kitchen table and deliver it to the waving person in the living room",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "pick_up(object=\"mug_1\")",
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"waving person\")",
+      "give(object=\"mug_1\", person=\"waving person\")"
+    ],
+    "goals": [
+      {"call": "give(object=\"mug_1\", person=\"charlie\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"mug_1\")", "navigate(location=\"living_room_1\")", "give(object=\"mug_1\", person=\"waving person\")"],
+        "failure": "person_not_discovered"
+      }
+    ]
+  },
+  {
+    "official_templates": ["takeObjFromPlcmt", "deliverObjToNameAtBeac"],
+    "instruction": "Get an apple from the kitchen table and give it to Bob in the bedroom",
+    "spoken_names": ["Bob"],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "pick_up(object=\"apple_1\")",
+      "navigate(location=\"bedroom_1\")",
+      "find(person=\"Bob\")",
+      "give(object=\"apple_1\", person=\"Bob\")"
+    ],
+    "goals": [
+      {"call": "give(object=\"apple_1\", person=\"bob\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["findPrsInRoom", "followPrs"],
+    "instruction": "Find a standing person in the living room and follow them",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"standing person\")",
+      "follow(person=\"standing person\")"
+    ],
+    "goals": [
+      {"call": "follow(person=\"charlie\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["findPrsInRoom", "guidePrsToBeacon"],
+    "instruction": "Locate a sitting person in the living room and guide them to the kitchen table",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"sitting person\")",
+      "guide(person=\"sitting person\", destination=\"kitchen_table_1\")"
+    ],
+    "goals": [
+      {"call": "guide(person=\"alice\", destination=\"kitchen_table_1\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["findObjInRoom", "takeObj", "deliverObjToMe"],
+    "instruction": "Locate a fruit in the kitchen then take it and give it to me",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_1\")",
+      "find(object=\"fruit\")",
+      "pick_up(object=\"fruit\")",
+      "navigate(person=\"operator\")",
+      "give(object=\"fruit\", person=\"operator\")"
+    ],
+    "goals": [
+      {"call": "give(object=\"apple_1\", person=\"operator\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["meetPrsAtBeac", "talkInfo"],
+    "instruction": "Meet Alice in the living room and tell her your teams name",
+    "spoken_names": ["Alice"],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"Alice\")",
+      "say(text=\"<team_name>\")"
+    ],
+    "goals": [
+      {"call": "say(text=\"<team_name>\")", "person_beside_robot": "alice"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"living_room_1\")", "say(text=\"<team_name>\")", "find(person=\"Alice\")"],
+        "failure": "goal_not_satisfied"
+      }
+    ]
+  },
+  {
+    "official_templates": ["countObjOnPlcmt"],
+    "instruction": "Tell me how many fruits there are on the kitchen table",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "count(object=\"fruits\")",
+      "navigate(person=\"operator\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "count(object=\"fruits\")", "robot_location": "kitchen_table_1"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"kitchen_table_1\")", "count(object=\"fruits\")", "say(text=\"<result>\")", "navigate(person=\"operator\")"],
+        "failure": "goal_not_satisfied"
+      },
+      {
+        "plan": ["navigate(location=\"kitchen_1\")", "count(object=\"fruits\")", "navigate(person=\"operator\")", "say(text=\"<result>\")"],
+        "failure": "goal_not_satisfied"
+      }
+    ]
+  },
+  {
+    "official_templates": ["countPrsInRoom"],
+    "instruction": "Tell me how many waving persons are in the living room",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "count(person=\"waving persons\")",
+      "navigate(person=\"operator\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "count(person=\"waving persons\")", "robot_location": "living_room_1"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["tellPrsInfoInLoc"],
+    "instruction": "Tell me the name of the person at the sofa",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"sofa_1\")",
+      "find(person=\"person\")",
+      "find_out(person=\"person\", feature=\"name\")",
+      "navigate(person=\"operator\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "find_out(person=\"charlie\", feature=\"name\")"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["tellObjPropOnPlcmt"],
+    "instruction": "Tell me what is the heaviest object on the kitchen table",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "find(object=\"object\", superlative=\"heaviest\")",
+      "navigate(person=\"operator\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "find(object=\"apple_1\", superlative=\"heaviest\")", "robot_location": "kitchen_table_1"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["talkInfoToGestPrsInRoom"],
+    "instruction": "Say the day of the month to the person raising their left arm in the living room",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"person raising their left arm\")",
+      "say(text=\"<day_of_month>\")"
+    ],
+    "goals": [
+      {"call": "say(text=\"<day_of_month>\")", "person_beside_robot": "alice"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["followNameFromBeacToRoom"],
+    "instruction": "Follow Charlie from the sofa to the office",
+    "spoken_names": ["Charlie"],
+    "plan": [
+      "navigate(location=\"sofa_1\")",
+      "find(person=\"Charlie\")",
+      "follow(person=\"Charlie\", destination=\"office_1\")"
+    ],
+    "goals": [
+      {"call": "follow(person=\"charlie\", destination=\"office_1\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["guideNameFromBeacToBeac"],
+    "instruction": "Escort Charlie from the sofa to the bedroom",
+    "spoken_names": ["Charlie"],
+    "plan": [
+      "navigate(location=\"sofa_1\")",
+      "find(person=\"Charlie\")",
+      "guide(person=\"Charlie\", destination=\"bedroom_1\")"
+    ],
+    "goals": [
+      {"call": "guide(person=\"charlie\", destination=\"bedroom_1\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"sofa_1\")", "guide(person=\"Charlie\", destination=\"bedroom_1\")"],
+        "failure": "person_not_discovered"
+      }
+    ]
+  },
+  {
+    "official_templates": ["guidePrsFromBeacToBeac"],
+    "instruction": "Lead the lying person from the bed to the kitchen",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"bed_1\")",
+      "find(person=\"lying person\")",
+      "guide(person=\"lying person\", destination=\"kitchen_1\")"
+    ],
+    "goals": [
+      {"call": "guide(person=\"bob\", destination=\"kitchen_1\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["guideClothPrsFromBeacToBeac"],
+    "instruction": "Guide the person wearing a gray shirt from the sofa to the kitchen table",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"sofa_1\")",
+      "find(person=\"person wearing a gray shirt\")",
+      "guide(person=\"person wearing a gray shirt\", destination=\"kitchen_table_1\")"
+    ],
+    "goals": [
+      {"call": "guide(person=\"charlie\", destination=\"kitchen_table_1\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"living_room_1\")", "find(person=\"person wearing a blue shirt\")"],
+        "failure": "person_not_found"
+      }
+    ]
+  },
+  {
+    "official_templates": ["bringMeObjFromPlcmt"],
+    "instruction": "Bring me a mug from the kitchen table",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "pick_up(object=\"mug_1\")",
+      "navigate(person=\"operator\")",
+      "give(object=\"mug_1\", person=\"operator\")"
+    ],
+    "goals": [
+      {"call": "give(object=\"mug_1\", person=\"operator\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"apple_1\")", "navigate(person=\"operator\")", "give(object=\"apple_1\", person=\"operator\")"],
+        "failure": "goal_not_satisfied"
+      }
+    ]
+  },
+  {
+    "official_templates": ["tellCatPropOnPlcmt"],
+    "instruction": "Tell me what is the biggest fruit on the kitchen table",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"kitchen_table_1\")",
+      "find(object=\"fruit\", superlative=\"biggest\")",
+      "navigate(person=\"operator\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "find(object=\"apple_1\", superlative=\"biggest\")", "robot_location": "kitchen_table_1"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["greetClothDscInRm", "followPrsToRoom"],
+    "instruction": "Salute the person wearing a blue t shirt in the living room and follow them to the office",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"living_room_1\")",
+      "find(person=\"person wearing a blue t shirt\")",
+      "say(text=\"<greeting>\")",
+      "follow(person=\"person wearing a blue t shirt\", destination=\"office_1\")"
+    ],
+    "goals": [
+      {"call": "say(text=\"<greeting>\")", "person_beside_robot": "alice"},
+      {"call": "follow(person=\"alice\", destination=\"office_1\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["greetNameInRm", "guidePrsToBeacon"],
+    "instruction": "Say hello to Bob in the bedroom and take them to the sofa",
+    "spoken_names": ["Bob"],
+    "plan": [
+      "navigate(location=\"bedroom_1\")",
+      "find(person=\"Bob\")",
+      "say(text=\"<greeting>\")",
+      "guide(person=\"Bob\", destination=\"sofa_1\")"
+    ],
+    "goals": [
+      {"call": "say(text=\"<greeting>\")", "person_beside_robot": "bob"},
+      {"call": "guide(person=\"bob\", destination=\"sofa_1\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["meetNameAtLocThenFindInRm"],
+    "instruction": "Meet Emma at the armchair then find them in the bedroom",
+    "spoken_names": ["Emma"],
+    "plan": [
+      "navigate(location=\"armchair_1\")",
+      "find(person=\"Emma\")",
+      "navigate(location=\"bedroom_1\")",
+      "find(person=\"Emma\")"
+    ],
+    "goals": [
+      {"call": "find(person=\"emma\")", "robot_location": "armchair_1"},
+      {"call": "find(person=\"emma\")", "robot_location": "bedroom_1"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"bedroom_1\")", "find(person=\"Emma\")"],
+        "failure": "person_not_found"
+      }
+    ]
+  },
+  {
+    "official_templates": ["countClothPrsInRoom"],
+    "instruction": "Tell me how many people in the bedroom are wearing red jackets",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"bedroom_1\")",
+      "count(person=\"people wearing red jackets\")",
+      "navigate(person=\"operator\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "count(person=\"people wearing red jackets\")", "robot_location": "bedroom_1"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["tellPrsInfoAtLocToPrsAtLoc"],
+    "instruction": "Tell the gesture of the person at the sofa to the person at the bed",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"sofa_1\")",
+      "find(person=\"person\")",
+      "find_out(person=\"person\", feature=\"gesture\")",
+      "navigate(location=\"bed_1\")",
+      "find(person=\"person\")",
+      "say(text=\"<result>\")"
+    ],
+    "goals": [
+      {"call": "find_out(person=\"charlie\", feature=\"gesture\")"},
+      {"call": "say(text=\"<result>\")", "person_beside_robot": "bob"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"sofa_1\")", "find(person=\"person\")", "find_out(person=\"person\", feature=\"gesture\")", "navigate(person=\"operator\")", "say(text=\"<result>\")"],
+        "failure": "goal_not_satisfied"
+      }
+    ]
+  },
+  {
+    "official_templates": ["followPrsAtLoc"],
+    "instruction": "Follow the lying person in the bedroom",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"bedroom_1\")",
+      "find(person=\"lying person\")",
+      "follow(person=\"lying person\")"
+    ],
+    "goals": [
+      {"call": "follow(person=\"bob\")"}
+    ],
+    "wrong_plans": []
+  },
+  {
+    "official_templates": ["bringMeObjFromPlcmt"],
+    "instruction": "Bring me an apple from the fridge",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"fridge_1\")",
+      "open(location=\"fridge_1\")",
+      "find(object=\"apple\")",
+      "pick_up(object=\"apple\")",
+      "close(location=\"fridge_1\")",
+      "navigate(person=\"operator\")",
+      "give(object=\"apple\", person=\"operator\")"
+    ],
+    "goals": [
+      {"call": "give(object=\"apple_2\", person=\"operator\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["navigate(location=\"fridge_1\")", "open(location=\"fridge_1\")", "find(object=\"apple\")", "pick_up(object=\"apple\")", "navigate(person=\"operator\")", "give(object=\"apple\", person=\"operator\")"],
+        "failure": "container_left_open"
+      },
+      {
+        "plan": ["navigate(location=\"fridge_1\")", "find(object=\"apple\")"],
+        "failure": "container_closed"
+      }
+    ]
+  },
+  {
+    "official_templates": [],
+    "instruction": "Open the fridge",
+    "spoken_names": [],
+    "plan": [
+      "navigate(location=\"fridge_1\")",
+      "open(location=\"fridge_1\")"
+    ],
+    "goals": [
+      {"call": "open(location=\"fridge_1\")"}
+    ],
+    "wrong_plans": [
+      {
+        "plan": ["open(location=\"fridge_1\")"],
+        "failure": "wrong_location"
+      }
+    ]
+  }
+]

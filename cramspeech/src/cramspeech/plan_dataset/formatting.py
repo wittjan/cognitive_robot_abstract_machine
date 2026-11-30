@@ -6,7 +6,7 @@ and the spoken instruction as the user's turn, and the plan as the assistant's a
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
@@ -51,6 +51,14 @@ class ChatRole(StrEnum):
     """
     The plan.
     """
+
+    @property
+    def chatml_message_opening(self) -> str:
+        """
+        The text that opens a message of this role in the ChatML format, before its
+        content.
+        """
+        return f"{ChatMarkerToken.START}{self}\n"
 
 
 class ChatMessageKey(StrEnum):
@@ -123,7 +131,7 @@ class ChatMessage:
         :return: The message as the language model reads it, framed in ChatML.
         """
         return (
-            f"{ChatMarkerToken.START}{self.role}\n{self.content}{ChatMarkerToken.END}\n"
+            f"{self.role.chatml_message_opening}{self.content}{ChatMarkerToken.END}\n"
         )
 
 
@@ -152,7 +160,7 @@ class FormattedEpisode:
 
     messages: tuple[ChatMessage, ...]
     """
-    The system prompt, the user's turn and the assistant's plan.
+    The system prompt, the user's turn and, once answered, the assistant's plan.
     """
 
     revealed_entity_identifiers: frozenset[str]
@@ -195,30 +203,52 @@ class SingleTurnMapPromptFormatter:
         """
         return PlanDatasetResourcePath.SYSTEM_PROMPT.read_text().strip()
 
-    def format_episode(self, *, episode: GeneratedEpisode) -> FormattedEpisode:
+    def format_prompt(
+        self, *, context: EpisodeContext, instruction: str
+    ) -> FormattedEpisode:
         """
-        :param episode: A generated episode.
-        :return: The chat of the episode, whose revealed identifiers are exactly the ones
+        :param context: The map and its states.
+        :param instruction: What the operator says.
+        :return: The chat up to the plan, whose revealed identifiers are exactly the ones
             the user's turn prints.
         """
-        rendered_user_turn = self.render_user_turn(episode=episode)
+        rendered_user_turn = self.render_user_turn(
+            context=context, instruction=instruction
+        )
         return FormattedEpisode(
             messages=(
                 ChatMessage(role=ChatRole.SYSTEM, content=self.system_prompt),
                 ChatMessage(role=ChatRole.USER, content=rendered_user_turn.text),
-                ChatMessage(
-                    role=ChatRole.ASSISTANT, content=episode.plan.to_python_text()
-                ),
             ),
             revealed_entity_identifiers=rendered_user_turn.revealed_entity_identifiers,
         )
 
-    def render_user_turn(self, *, episode: GeneratedEpisode) -> RenderedText:
+    def format_episode(self, *, episode: GeneratedEpisode) -> FormattedEpisode:
         """
         :param episode: A generated episode.
+        :return: The chat of :meth:`format_prompt` answered with the episode's plan.
+        """
+        prompt = self.format_prompt(
+            context=episode.context, instruction=episode.instruction
+        )
+        return replace(
+            prompt,
+            messages=(
+                *prompt.messages,
+                ChatMessage(
+                    role=ChatRole.ASSISTANT, content=episode.plan.to_python_text()
+                ),
+            ),
+        )
+
+    def render_user_turn(
+        self, *, context: EpisodeContext, instruction: str
+    ) -> RenderedText:
+        """
+        :param context: The map and its states.
+        :param instruction: What the operator says.
         :return: The user's turn with every entity identifier it prints.
         """
-        context = episode.context
         [operator] = [
             person
             for person in context.map_state.people
@@ -239,7 +269,7 @@ class SingleTurnMapPromptFormatter:
             (
                 context.map_state.robot_location,
                 operator.location,
-                *context.spoken_person_names(instruction=episode.instruction),
+                *context.spoken_person_names(instruction=instruction),
                 *(
                     identifier
                     for rendered_room in rendered_rooms
@@ -255,7 +285,7 @@ class SingleTurnMapPromptFormatter:
                 "Map:",
                 *(rendered_room.text for rendered_room in rendered_rooms),
                 "",
-                f"Instruction: {episode.instruction}",
+                f"Instruction: {instruction}",
             ]
         )
         return RenderedText(text=text, revealed_entity_identifiers=revealed)

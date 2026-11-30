@@ -3,7 +3,7 @@
 Speech for CRAM. It listens to a microphone, finds where somebody spoke and paused
 with the Silero voice activity model, and transcribes each utterance with
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The command `nlp-listen` publishes
-every heard sentence on ROS, and `PlanModel` turns a heard instruction into plans.
+every heard sentence on ROS, and `PlanModel` turns a heard instruction into a plan.
 
 ## Listening on ROS
 
@@ -44,26 +44,34 @@ for transcript in recognizer.hear_utterances():          # every utterance, unti
 `hear_next_utterance` raises `NothingHeard` when nobody starts speaking within the timeout. All
 listening raises `MicrophoneStopped` when the device stops delivering audio.
 
-## Plans from an instruction
+## A plan from an instruction
 
-`PlanModel` turns a spoken instruction into plans with a trained language model in GGUF format,
-run by [llama.cpp](https://github.com/ggml-org/llama.cpp):
+`PlanModel` turns a spoken instruction into a plan with a trained language model in GGUF format,
+run by [llama.cpp](https://github.com/ggml-org/llama.cpp). It reads the map from the live world,
+with the robot and the operator in the room the robot stands in:
 
 ```python
 from pathlib import Path
 
 from cramspeech.inference.plan_model import PlanModel
+from cramspeech.plan_dataset.state import EpisodeContext
 
 plan_model = PlanModel(model_path=Path("plan-q4.gguf"))
 
+context = EpisodeContext.from_world(world=world, robot_root=robot.root)
 transcript = recognizer.hear_next_utterance(timeout=10.0)
-instruction_plans = plan_model.write_plans(transcript.text)
-for plan in instruction_plans.plans:            # one plan per task of the instruction
-    print(plan.summary, plan.steps)
+plan = plan_model.write_plan(instruction=transcript.text, context=context)
+for command in plan.commands:                   # one command plan per spoken command
+    print(command.to_python_text())
+annotation = context.scene.semantic_annotations["fridge_1"]   # what an identifier stands for
 ```
 
-- The model can only write what [`plan_grammar.gbnf`](src/cramspeech/inference/resources/plan_grammar.gbnf)
-  allows: the plan format it was trained on, with any words for objects, locations and people.
+- The prompt is the training chat of the plan dataset: the system prompt, the map and the
+  instruction.
+- The model can only write what `PlanGrammar` allows: the calls of the plan language, with an
+  identifier of the map as every location and any words for objects and people.
+- Every identifier of the map stands for its annotation of the world, except the room and the
+  floor of a world without rooms. Objects found by spoken words have none.
 - The model is loaded on the first instruction and then kept.
 
 ## Setup

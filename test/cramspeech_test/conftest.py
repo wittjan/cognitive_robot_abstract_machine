@@ -1,6 +1,6 @@
 """
-Fixtures that replace the microphone driver and the models, and the recordings tests
-play through them.
+Fixtures that replace the microphone driver and the models, the recordings tests play
+through them, and the houses tests build maps from.
 """
 
 from __future__ import annotations
@@ -8,10 +8,12 @@ from __future__ import annotations
 import pytest
 import sounddevice
 from cramspeech.microphone import Microphone, Recording
+from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.speech_recognizer import SpeechDetector, SpeechRecognizer
 from cramspeech.transcription import WhisperTranscriber
 from typing_extensions import Callable
 
+from .dataset.dataset_files import HouseFile
 from .dataset.non_speech import NonSpeechRecording, NonSpeechSound, SoundSequence
 from .dataset.stand_ins import (
     AudioDevicesOfADesktop,
@@ -169,4 +171,15 @@ def recognizer_hearing_every_sound(
         microphone=Microphone(),
         transcriber=transcriber_hearing(model_hearing_a_request),
         detector=detector_hearing_every_sound,
+    )
+
+
+# %% ProcTHOR houses
+@pytest.fixture(scope="session")
+def house_sources() -> list[MeshlessProcthorWorldSource]:
+    """
+    The sources of the houses of the fixture file.
+    """
+    return list(
+        MeshlessProcthorWorldSource.read_houses(file_path=HouseFile.HANDMADE_HOUSES)
     )

@@ -5,7 +5,7 @@ Writing plans as text and reading them back.
 from __future__ import annotations
 
 import pytest
-from cramspeech.plan_dataset.exceptions import UnknownPlanStep
+from cramspeech.plan_dataset.exceptions import MalformedPlanStatement, UnknownPlanStep
 from cramspeech.plan_dataset.plan_language import (
     CommandPlan,
     GiveStep,
@@ -58,3 +58,40 @@ def test_a_call_no_step_makes_is_rejected() -> None:
     """
     with pytest.raises(UnknownPlanStep):
         PlanStep.parse_call(line='pick_up(person="operator")')
+
+
+@pytest.mark.parametrize(
+    ("line", "expected_exception"),
+    [
+        ('dance(location="kitchen_1")', UnknownPlanStep),
+        ('navigate(foo="kitchen_1")', MalformedPlanStatement),
+        ("navigate(location=kitchen_1)", MalformedPlanStatement),
+        ('give(object="apple_1")', MalformedPlanStatement),
+        ('navigate(location="kitchen_1", object="apple_1")', MalformedPlanStatement),
+    ],
+)
+def test_invalid_calls_raise_plan_exceptions(
+    line: str, expected_exception: type[Exception]
+) -> None:
+    """
+    Unknown actions or keywords, unquoted arguments and wrong argument counts raise a
+    plan language exception instead of leaking raw parsing errors.
+    """
+    with pytest.raises(expected_exception):
+        PlanStep.parse_call(line=line)
+
+
+def test_empty_plan_text_is_rejected() -> None:
+    """
+    An empty string parses to no plan.
+    """
+    with pytest.raises(MalformedPlanStatement):
+        InstructionPlan.from_python_text(text="")
+
+
+def test_step_with_quotes_round_trips() -> None:
+    """
+    String values containing quotes stay valid Python and parse back unchanged.
+    """
+    step = PickUpStep(object_name='mug "special"')
+    assert PlanStep.parse_call(line=step.render_call()) == step

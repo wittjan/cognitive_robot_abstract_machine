@@ -4,20 +4,35 @@ Reading the rooms, furniture and objects of a map into a scene.
 
 from __future__ import annotations
 
+from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.plan_dataset.scene import (
     EntityNamer,
     GeneralPurposeServiceRobotScene,
     RoomKind,
+    SceneObject,
+    ScenePlace,
+    SceneRoom,
 )
+from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    CoffeeMachine,
+    CounterTop,
     Door,
     Drawer,
     Floor,
     Handle,
     KitchenIsland,
     Oven,
+    Room,
+    RoomWithWallsAndDoors,
     Shelf,
+    Sink,
+    Toaster,
 )
+from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.connections import FixedConnection
+from semantic_digital_twin.world_description.world_entity import Body
 
 
 # %% helpers
@@ -109,3 +124,139 @@ def test_a_shelf_does_not_open(
         if place.label == label_of(annotation_class=Shelf)
     ]
     assert shelf.identifier not in apartment_scene.openable_place_identifiers
+
+
+# %% completeness and uniqueness
+def test_countertop_appliances_are_not_dropped(
+    house_sources: list[MeshlessProcthorWorldSource],
+    house_scenes: list[GeneralPurposeServiceRobotScene],
+) -> None:
+    """
+    Coffee machines and toasters stay in furniture, and no non-room, non-floor world
+    annotation is dropped when reading the fixture houses.
+    """
+    assert label_of(annotation_class=CoffeeMachine) in {
+        place.label for place in house_scenes[1].furniture
+    }
+    for source, scene in zip(house_sources, house_scenes):
+        world = source.create_world()
+        kept_count = len(scene.furniture) + len(scene.objects)
+        world_annotations = [
+            annotation
+            for annotation in world.get_semantic_annotations_by_type(HasRootBody)
+            if not isinstance(annotation, (Floor, Room))
+        ]
+        assert kept_count == len(world_annotations)
+
+    world = World.create_with_root_body(root_body_name="toaster_world")
+    with world.modify_world():
+        floor_body = Body(name=PrefixedName("kitchen|floor"))
+        toaster_body = Body(name=PrefixedName("toaster"))
+        world.add_connection(
+            FixedConnection.create_with_dofs(
+                world=world, parent=world.root, child=floor_body
+            )
+        )
+        world.add_connection(
+            FixedConnection.create_with_dofs(
+                world=world, parent=floor_body, child=toaster_body
+            )
+        )
+        floor = Floor(root=floor_body)
+        world.add_semantic_annotation(floor)
+        world.add_semantic_annotation(
+            RoomWithWallsAndDoors(floor=floor, room_type="Kitchen")
+        )
+        world.add_semantic_annotation(Toaster(root=toaster_body))
+    toaster_scene = GeneralPurposeServiceRobotScene.from_world(world=world)
+    assert label_of(annotation_class=Toaster) in {
+        place.label for place in toaster_scene.furniture
+    }
+
+
+def test_kitchen_environment_filters_part_whole_furniture_subparts(
+    kitchen_scene: GeneralPurposeServiceRobotScene,
+) -> None:
+    """
+    Part-whole subparts of a kitchen island are excluded from standalone furniture while
+    sinks, ovens and the island itself stay.
+    """
+    counter_tops = [
+        place
+        for place in kitchen_scene.furniture
+        if place.label == label_of(annotation_class=CounterTop)
+    ]
+    labels = {place.label for place in kitchen_scene.furniture}
+
+    assert len(counter_tops) == 1
+    assert counter_tops[0] in kitchen_scene.uniquely_labelled_furniture
+    assert len(kitchen_scene.furniture) == 18
+    assert {
+        label_of(annotation_class=Sink),
+        label_of(annotation_class=Oven),
+        label_of(annotation_class=KitchenIsland),
+    } <= labels
+
+
+def test_room_with_walls_and_doors_uses_room_type() -> None:
+    """
+    A room annotated with :class:`RoomWithWallsAndDoors` reads its kind from
+    :attr:`room_type`.
+    """
+    world = World.create_with_root_body(root_body_name="room_type_world")
+    with world.modify_world():
+        floor_body = Body(name=PrefixedName("room|floor"))
+        world.add_connection(
+            FixedConnection.create_with_dofs(
+                world=world, parent=world.root, child=floor_body
+            )
+        )
+        floor = Floor(root=floor_body)
+        world.add_semantic_annotation(floor)
+        world.add_semantic_annotation(
+            RoomWithWallsAndDoors(floor=floor, room_type="Kitchen")
+        )
+    scene = GeneralPurposeServiceRobotScene.from_world(world=world)
+
+    assert scene.rooms[0].kind is RoomKind.KITCHEN
+
+
+def test_furniture_sharing_label_with_object_is_not_uniquely_labelled() -> None:
+    """
+    Furniture that shares its label with a pickupable object is excluded from uniquely
+    labelled furniture.
+    """
+    scene = GeneralPurposeServiceRobotScene(
+        rooms=(
+            SceneRoom(
+                identifier="living_room_1",
+                label="living room",
+                kind=RoomKind.LIVING_ROOM,
+            ),
+        ),
+        furniture=(
+            ScenePlace(
+                identifier="box_1",
+                label="box",
+                room_identifier="living_room_1",
+            ),
+        ),
+        floors=(
+            ScenePlace(
+                identifier="floor_1",
+                label="floor",
+                room_identifier="living_room_1",
+            ),
+        ),
+        objects=(
+            SceneObject(
+                identifier="box_2",
+                label="box",
+                place_identifier="floor_1",
+            ),
+        ),
+        openable_place_identifiers=frozenset(),
+        supporting_surface_place_identifiers=frozenset(),
+    )
+
+    assert scene.uniquely_labelled_furniture == ()

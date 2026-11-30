@@ -79,3 +79,35 @@ def test_naming_an_identifier_the_prompt_did_not_show_fails(
     )
 
     assert result.failure_kind is VerificationFailureKind.UNREVEALED_ENTITY
+
+
+def test_picking_up_an_object_from_a_closed_container_fails(
+    house_context: EpisodeContext,
+) -> None:
+    """
+    Even if an identifier were revealed, picking up from an unopened container fails
+    because the container is closed.
+    """
+    [hidden_identifier] = [
+        identifier
+        for identifier, place_identifier in house_context.truth_state.object_locations.items()
+        if place_identifier in house_context.scene.openable_place_identifiers
+    ][:1]
+    container_identifier = house_context.truth_state.object_locations[hidden_identifier]
+    plan_text = "\n".join(
+        [
+            NavigateToLocationStep(location_name=container_identifier).render_call(),
+            PickUpStep(object_name=hidden_identifier).render_call(),
+        ]
+    )
+
+    result = PlanVerifier().verify_plan(
+        plan_text=plan_text,
+        scene=house_context.scene,
+        truth_state=house_context.truth_state,
+        goals=(),
+        revealed_entity_identifiers=house_context.revealed_entity_identifiers
+        | {hidden_identifier},
+    )
+
+    assert result.failure_kind is VerificationFailureKind.CONTAINER_CLOSED

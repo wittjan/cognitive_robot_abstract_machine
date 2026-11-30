@@ -280,6 +280,11 @@ class DescribedFurnitureType(StrEnum):
     A safe.
     """
 
+    TELEVISION = "Television"
+    """
+    A television on the floor or on a stand.
+    """
+
 
 class DescribedObjectType(StrEnum):
     """
@@ -316,11 +321,6 @@ class DescribedObjectType(StrEnum):
     CART = "Cart"
     """
     A cart on the floor.
-    """
-
-    TELEVISION = "Television"
-    """
-    A television on the floor or on furniture.
     """
 
     BASEBALL_BAT = "BaseballBat"
@@ -452,6 +452,17 @@ class CompressionSuffix(StrEnum):
     GZIP = ".gz"
     """
     A file compressed with gzip.
+    """
+
+
+class NormalizedDescribedTypeName(StrEnum):
+    """
+    Spellings substituted for ProcTHOR type names so labels read naturally.
+    """
+
+    BASKETBALL = "Basketball"
+    """
+    Replaces ``BasketBall``, which otherwise splits into two words.
     """
 
 
@@ -722,6 +733,14 @@ class MeshlessProcthorWorldSource(WorldSource):
             for room_class in (Kitchen, Bedroom, LivingRoom, Bathroom)
         }
 
+    @classproperty
+    @memoize
+    def normalized_described_type_names(cls) -> dict[str, str]:
+        """
+        ProcTHOR type spellings replaced before naming described objects.
+        """
+        return {DescribedObjectType.BASKETBALL: NormalizedDescribedTypeName.BASKETBALL}
+
     def create_world(self) -> World:
         """
         :return: A world with the rooms of the house, each with a floor, and below the
@@ -740,10 +759,12 @@ class MeshlessProcthorWorldSource(WorldSource):
             for payload in self.house[ProcthorJsonKey.OBJECTS]
         ]
         self.require_mapped_types(rooms=list(rooms.values()), records=records)
-        world = World.create_with_root_body(root_body_name=self.name)
+        root_body = Body(name=PrefixedName(self.name))
+        world = World()
         with world.modify_world():
+            world.add_body(root_body)
             floor_bodies = {
-                number: self.add_room(world=world, room=room)
+                number: self.add_room(world=world, room=room, root_body=root_body)
                 for number, room in rooms.items()
             }
             for record in records:
@@ -783,23 +804,26 @@ class MeshlessProcthorWorldSource(WorldSource):
             no mapping.
         """
         for record in records:
-            if record.type_name in tuple(NonInteractiveProcthorType):
+            if record.type_name in NonInteractiveProcthorType:
                 continue
             self.find_annotation_factory(record=record)
             self.require_mapped_object_types(records=record.children)
 
-    def add_room(self, *, world: World, room: ProcthorRoomRecord) -> Body:
+    def add_room(
+        self, *, world: World, room: ProcthorRoomRecord, root_body: Body
+    ) -> Body:
         """
         Add a room with its floor to a world.
 
         :param world: The world, which is being modified.
         :param room: The room to add, of a known kind.
+        :param root_body: The root body of the world.
         :return: The body of the floor of the room.
         """
         floor_body = self.add_body(
             world=world,
             name=f"{room.identifier}|floor",
-            parent_body=world.root,
+            parent_body=root_body,
             parent_T_body=room.center.world_transform,
         )
         floor = Floor(root=floor_body)
@@ -826,7 +850,7 @@ class MeshlessProcthorWorldSource(WorldSource):
         :param parent_body: The body the object is attached to.
         :param parent_pose: Where that body stands in the house.
         """
-        if record.type_name in tuple(NonInteractiveProcthorType):
+        if record.type_name in NonInteractiveProcthorType:
             return
         body = self.add_body(
             world=world,
@@ -884,14 +908,20 @@ class MeshlessProcthorWorldSource(WorldSource):
         type_name = record.type_name
         if type_name in self.modeled_annotation_classes:
             return self.modeled_annotation_classes[type_name]
-        holds_objects = type_name == DescribedObjectType.BOX and record.children
-        if holds_objects or type_name in tuple(DescribedFurnitureType):
+        holds_objects = type_name == DescribedObjectType.BOX and any(
+            child.type_name not in NonInteractiveProcthorType
+            for child in record.children
+        )
+        if holds_objects or type_name in DescribedFurnitureType:
             return partial(NaturalLanguageDescription, description=type_name)
-        if type_name in tuple(DescribedObjectType):
+        if type_name in DescribedObjectType:
+            display_name = self.normalized_described_type_names.get(
+                type_name, type_name
+            )
             return partial(
                 NaturalLanguageWithTypeDescription,
-                description=type_name,
-                type_description=type_name,
+                description=display_name,
+                type_description=display_name,
             )
         raise UnknownProcthorType(
             type_name=type_name, entity_identifier=record.identifier

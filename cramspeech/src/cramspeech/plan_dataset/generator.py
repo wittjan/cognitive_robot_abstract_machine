@@ -16,6 +16,7 @@ from cramspeech.plan_dataset.plan_language import InstructionPlan
 from cramspeech.plan_dataset.state import EpisodeContext
 from cramspeech.plan_dataset.templates import (
     CommandKind,
+    CommandTemplate,
     CommandTemplateRegistry,
     UtteranceStyle,
 )
@@ -71,6 +72,18 @@ class EpisodeGenerator:
     How the instructions are worded.
     """
 
+    @staticmethod
+    def feasible_templates(*, context: EpisodeContext) -> tuple[CommandTemplate, ...]:
+        """
+        :param context: The map of the episode and its states.
+        :return: The command templates that can be written in this context.
+        """
+        return tuple(
+            template
+            for template in CommandTemplateRegistry.templates
+            if template.is_feasible(context=context)
+        )
+
     def generate_episode(
         self, *, context: EpisodeContext, random_number_generator: Random
     ) -> GeneratedEpisode:
@@ -82,11 +95,7 @@ class EpisodeGenerator:
         :raises NoFeasibleCommandTemplate: If no template can be written in the map.
         :raises UnverifiedOraclePlan: If the plan a template wrote does not verify.
         """
-        feasible_templates = [
-            template
-            for template in CommandTemplateRegistry.templates
-            if template.is_feasible(context=context)
-        ]
+        feasible_templates = self.feasible_templates(context=context)
         if not feasible_templates:
             raise NoFeasibleCommandTemplate()
         template = random_number_generator.choice(feasible_templates)

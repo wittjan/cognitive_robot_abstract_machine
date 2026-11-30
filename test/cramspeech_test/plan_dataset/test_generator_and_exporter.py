@@ -4,6 +4,7 @@ Generating episodes, formatting them and exporting them as a dataset.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import re
 from pathlib import Path
@@ -25,12 +26,31 @@ from cramspeech.plan_dataset.formatting import (
 )
 from cramspeech.plan_dataset.generator import EpisodeGenerator
 from cramspeech.plan_dataset.manifest import DatasetManifest
-from cramspeech.plan_dataset.plan_language import InstructionPlan, PersonName
-from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
+from cramspeech.plan_dataset.plan_language import (
+    InstructionPlan,
+    NavigateToLocationStep,
+    PersonName,
+    PickUpStep,
+)
+from cramspeech.plan_dataset.scene import (
+    GeneralPurposeServiceRobotScene,
+    RoomKind,
+    SceneObject,
+    ScenePlace,
+    SceneRoom,
+)
 from cramspeech.plan_dataset.state import (
     EpisodeContext,
+    GeneralPurposeServiceRobotState,
+    PersonState,
     SituationKind,
     SituationPerturber,
+)
+from cramspeech.plan_dataset.templates import (
+    BringMeObjectFromPlacementTemplate,
+    CommandKind,
+    CommandTemplate,
+    UtteranceStyle,
 )
 from krrood.adapters.json_serializer import to_json
 
@@ -190,3 +210,164 @@ def test_a_record_over_the_token_budget_stops_the_export(tmp_path: Path) -> None
     """
     with pytest.raises(TokenBudgetExceeded):
         export(output_directory=tmp_path, token_budget=1)
+
+
+# %% data quality regressions
+def test_spawn_objects_only_uses_supporting_surfaces_and_never_trash_can_or_sink(
+    kitchen_scene: GeneralPurposeServiceRobotScene,
+) -> None:
+    """
+    Objects spawned into an empty map only land on open furniture with supporting
+    surfaces, never in a trash can or sink.
+    """
+    for seed in range(20):
+        context = SituationPerturber().build_episode_context(
+            scene=kitchen_scene,
+            situation=SituationKind.CLEAN_MAP,
+            random_number_generator=Random(seed),
+        )
+        place_by_identifier = {
+            place.identifier: place for place in context.scene.furniture
+        }
+        for scene_object in context.scene.objects:
+            assert (
+                scene_object.place_identifier
+                in context.scene.supporting_surface_place_identifiers
+            )
+            assert (
+                scene_object.place_identifier
+                not in context.scene.openable_place_identifiers
+            )
+            assert place_by_identifier[scene_object.place_identifier].label not in {
+                "trash can",
+                "sink",
+            }
+
+
+def test_go_to_location_never_targets_robot_location_or_synthetic_apartment(
+    house_scenes: list[GeneralPurposeServiceRobotScene],
+    apartment_scene: GeneralPurposeServiceRobotScene,
+) -> None:
+    """
+    Go-to-location commands never target the room the robot already stands in or the
+    synthetic apartment room.
+    """
+    for scene in (house_scenes[1], apartment_scene):
+        for seed in range(30):
+            context = SituationPerturber().build_episode_context(
+                scene=scene,
+                situation=SituationKind.CLEAN_MAP,
+                random_number_generator=Random(seed),
+            )
+            episode = EpisodeGenerator().generate_episode(
+                context=context, random_number_generator=Random(seed)
+            )
+            if episode.command_kind is CommandKind.GO_TO_LOCATION:
+                [navigate] = episode.plan.steps
+                assert isinstance(navigate, NavigateToLocationStep)
+                assert navigate.location_name != context.map_state.robot_location
+                assert navigate.location_name != "apartment_1"
+
+
+def test_bring_me_breaks_ties_to_first_listed_matching_object() -> None:
+    """
+    When several identical objects lie on the same place, the plan picks the first one
+    listed while the goal accepts any of them.
+    """
+    scene = GeneralPurposeServiceRobotScene(
+        rooms=(
+            SceneRoom(identifier="kitchen_1", label="kitchen", kind=RoomKind.KITCHEN),
+        ),
+        furniture=(
+            ScenePlace(
+                identifier="counter_top_1",
+                label="counter top",
+                room_identifier="kitchen_1",
+            ),
+        ),
+        floors=(
+            ScenePlace(
+                identifier="floor_1",
+                label="floor",
+                room_identifier="kitchen_1",
+            ),
+        ),
+        objects=(
+            SceneObject(
+                identifier="apple_1",
+                label="apple",
+                place_identifier="counter_top_1",
+            ),
+            SceneObject(
+                identifier="apple_2",
+                label="apple",
+                place_identifier="counter_top_1",
+            ),
+        ),
+        openable_place_identifiers=frozenset(),
+        supporting_surface_place_identifiers=frozenset({"counter_top_1"}),
+    )
+    state = GeneralPurposeServiceRobotState(
+        robot_location="kitchen_1",
+        held_object=None,
+        object_locations={"apple_1": "counter_top_1", "apple_2": "counter_top_1"},
+        open_containers=frozenset(),
+        people=(PersonState(name=PersonName.OPERATOR, location="kitchen_1"),),
+    )
+    context = EpisodeContext(
+        scene=scene,
+        truth_state=state,
+        map_state=state,
+        situation=SituationKind.CLEAN_MAP,
+    )
+    template = BringMeObjectFromPlacementTemplate()
+    for seed in range(20):
+        command = template.write_command(
+            context=context,
+            utterance_style=UtteranceStyle.OFFICIAL,
+            random_number_generator=Random(seed),
+        )
+        pick_step = next(
+            step for step in command.plan.steps if isinstance(step, PickUpStep)
+        )
+        assert pick_step.object_name == "apple_1"
+
+
+def test_indefinite_noun_phrase_omits_article_for_plural_and_uncountable_nouns() -> (
+    None
+):
+    """
+    Uncountable and plural nouns appear without an indefinite article.
+    """
+    assert CommandTemplate.write_indefinite_noun_phrase(label="boots") == "boots"
+    assert CommandTemplate.write_indefinite_noun_phrase(label="bread") == "bread"
+    assert CommandTemplate.write_indefinite_noun_phrase(label="apple") == "an apple"
+
+
+def test_exporter_deduplicates_duplicate_houses_and_duplicate_records(
+    tmp_path: Path,
+) -> None:
+    """
+    Duplicate houses in a split are skipped and duplicate prompt records are not
+    written.
+    """
+    house_line = HouseFile.HANDMADE_HOUSES.read_text().splitlines()[1]
+    duplicate_house_file = tmp_path / "dup.jsonl"
+    duplicate_house_file.write_text(f"{house_line}\n{house_line}\n")
+    configuration = DatasetExportConfiguration(
+        house_file=duplicate_house_file,
+        output_directory=tmp_path / "out",
+        tokenizer_model_path=Path("not_read.gguf"),
+        records_per_house=4,
+    )
+    exporter = DatasetExporter(configuration=configuration)
+    exporter.tokenizer = LanguageModelCountingWords()
+    manifest = exporter.export_dataset()
+
+    assert manifest.train.record_count <= 4
+    records = [
+        json.loads(line)[ChatRecordKey.MESSAGES]
+        for line in (tmp_path / "out" / OutputFileName.TRAIN).read_text().splitlines()
+    ]
+    user_turns = [messages[1][ChatMessageKey.CONTENT] for messages in records]
+    assert len(user_turns) == len(set(user_turns))

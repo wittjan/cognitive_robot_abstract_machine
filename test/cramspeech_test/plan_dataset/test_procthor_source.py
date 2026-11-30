@@ -15,6 +15,7 @@ from cramspeech.plan_dataset.procthor_source import (
     NonInteractiveProcthorType,
     ProcthorJsonKey,
 )
+from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Room
 
 from ..dataset.dataset_files import HouseFile
@@ -121,3 +122,70 @@ def test_floor_items_sit_on_the_floor_of_their_room(
             if scene_object.place_identifier in floor_identifiers
         ]
         assert len(objects_on_floors) == len(floor_items)
+
+
+# %% classification
+def test_television_is_non_graspable_place_and_basketball_has_single_word_label(
+    house_scenes: list[GeneralPurposeServiceRobotScene],
+) -> None:
+    """
+    Televisions stay non-graspable furniture instead of pickupable objects, and
+    basketballs use one word.
+    """
+    scene = house_scenes[0]
+    furniture_labels = {place.label for place in scene.furniture}
+    object_labels = {scene_object.label for scene_object in scene.objects}
+
+    assert "television" in furniture_labels
+    assert "television" not in object_labels
+    assert "basketball" in object_labels
+    assert "basket ball" not in object_labels
+
+
+def test_box_with_only_non_interactive_children_is_an_object(
+    house_sources: list[MeshlessProcthorWorldSource],
+) -> None:
+    """
+    A box that only holds dropped non-interactive children is a pickupable object, not a
+    place.
+    """
+    house = deepcopy(house_sources[0].house)
+    house[ProcthorJsonKey.OBJECTS].append(
+        {
+            ProcthorJsonKey.IDENTIFIER: "Box|1|99",
+            ProcthorJsonKey.POSITION: {
+                ProcthorJsonKey.X: 1.5,
+                ProcthorJsonKey.Y: 0.2,
+                ProcthorJsonKey.Z: 1.5,
+            },
+            ProcthorJsonKey.ROTATION: {
+                ProcthorJsonKey.X: 0.0,
+                ProcthorJsonKey.Y: 0.0,
+                ProcthorJsonKey.Z: 0.0,
+            },
+            ProcthorJsonKey.CHILDREN: [
+                {
+                    ProcthorJsonKey.IDENTIFIER: "TableTopDecor|surface|1|99",
+                    ProcthorJsonKey.POSITION: {
+                        ProcthorJsonKey.X: 1.5,
+                        ProcthorJsonKey.Y: 0.4,
+                        ProcthorJsonKey.Z: 1.5,
+                    },
+                    ProcthorJsonKey.ROTATION: {
+                        ProcthorJsonKey.X: 0.0,
+                        ProcthorJsonKey.Y: 0.0,
+                        ProcthorJsonKey.Z: 0.0,
+                    },
+                    ProcthorJsonKey.CHILDREN: [],
+                }
+            ],
+        }
+    )
+    scene = GeneralPurposeServiceRobotScene.from_world(
+        world=MeshlessProcthorWorldSource(
+            name="box_non_interactive_child", house=house
+        ).create_world()
+    )
+
+    assert len([place for place in scene.furniture if place.label == "box"]) == 1
+    assert "box" in {scene_object.label for scene_object in scene.objects}

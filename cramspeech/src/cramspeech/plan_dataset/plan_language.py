@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import ast
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass, fields
+from dataclasses import MISSING, asdict, dataclass, fields
 from enum import StrEnum
+import json
 
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
@@ -136,8 +137,9 @@ class PlanStep(ABC):
         :return: The call as one line of plan text.
         """
         arguments = ", ".join(
-            f'{keyword.value}="{value}"'
+            f"{keyword.value}={json.dumps(value, ensure_ascii=False)}"
             for keyword, value in self.keyword_arguments().items()
+            if value is not None
         )
         return f"{self.action_name.value}({arguments})"
 
@@ -146,31 +148,54 @@ class PlanStep(ABC):
         """
         :param line: One line of plan text.
         :return: The step it calls.
-        :raises MalformedPlanStatement: If the line is not a call with string keyword
-            arguments.
+        :raises MalformedPlanStatement: If the line is not a call with valid string
+            keyword arguments.
         :raises UnknownPlanStep: If no step is called this way.
         """
         call = ast.parse(line, mode="eval").body
-        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and not call.args
+            and call.keywords
+        ):
+            raise MalformedPlanStatement(statement_text=line)
+        if not all(
+            argument.arg is not None
+            and isinstance(argument.value, ast.Constant)
+            and isinstance(argument.value.value, str)
+            for argument in call.keywords
+        ):
+            raise MalformedPlanStatement(statement_text=line)
+        if call.func.id not in PlanAction:
+            first_keyword = call.keywords[0].arg or ""
+            raise UnknownPlanStep(action_name=call.func.id, first_keyword=first_keyword)
+        if not all(argument.arg in PlanKeyword for argument in call.keywords):
             raise MalformedPlanStatement(statement_text=line)
         keyword_arguments = {
-            PlanKeyword(argument.arg): ast.literal_eval(argument.value)
+            PlanKeyword(argument.arg): str(argument.value.value)
             for argument in call.keywords
-            if argument.arg is not None
+            if argument.arg is not None and isinstance(argument.value, ast.Constant)
         }
-        if not (
-            keyword_arguments
-            and len(keyword_arguments) == len(call.keywords)
-            and not call.args
-            and all(isinstance(value, str) for value in keyword_arguments.values())
-        ):
+        if len(keyword_arguments) != len(call.keywords):
             raise MalformedPlanStatement(statement_text=line)
         key = (PlanAction(call.func.id), next(iter(keyword_arguments)))
         if key not in PlanStep.parse_table:
             raise UnknownPlanStep(action_name=call.func.id, first_keyword=key[1].value)
-        return PlanStep.parse_table[key].from_keyword_arguments(
-            keyword_arguments=keyword_arguments
-        )
+        step_class = PlanStep.parse_table[key]
+        step_fields = fields(step_class)
+        allowed_keywords = {
+            PlanKeyword[step_field.name.upper()] for step_field in step_fields
+        }
+        required_keywords = {
+            PlanKeyword[step_field.name.upper()]
+            for step_field in step_fields
+            if step_field.default is MISSING and step_field.default_factory is MISSING
+        }
+        provided_keywords = set(keyword_arguments)
+        if not (required_keywords <= provided_keywords <= allowed_keywords):
+            raise MalformedPlanStatement(statement_text=line)
+        return step_class.from_keyword_arguments(keyword_arguments=keyword_arguments)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -265,10 +290,12 @@ class CommandPlan:
         """
         :param text: One call per line.
         :return: The plan the text writes.
+        :raises MalformedPlanStatement: If the text has no calls.
         """
-        return cls(
-            steps=tuple(PlanStep.parse_call(line=line) for line in text.splitlines())
-        )
+        lines = text.splitlines()
+        if not lines or any(not line.strip() for line in lines):
+            raise MalformedPlanStatement(statement_text=text)
+        return cls(steps=tuple(PlanStep.parse_call(line=line) for line in lines))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -300,8 +327,11 @@ class InstructionPlan:
         """
         :param text: Command plans separated by a blank line.
         :return: The plan the text writes.
+        :raises MalformedPlanStatement: If the text or a command block is empty.
         :raises SyntaxError: If a line is not Python.
         """
+        if not text.strip():
+            raise MalformedPlanStatement(statement_text=text)
         return cls(
             commands=tuple(
                 CommandPlan.from_python_text(text=command_text)

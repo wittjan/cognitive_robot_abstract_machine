@@ -52,6 +52,7 @@ from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.world_entity import (
     Body,
     KinematicStructureEntity,
+    SemanticAnnotation,
 )
 from random_events.product_algebra import Event
 from typing_extensions import Iterator
@@ -244,6 +245,14 @@ class GeneralPurposeServiceRobotScene:
     The identifiers of the furniture a person sits on.
     """
 
+    semantic_annotations: dict[str, SemanticAnnotation] = field(
+        default_factory=dict, compare=False
+    )
+    """
+    The annotation of the world each identifier stands for. Spawned objects, and the room
+    and the floor of a map without rooms, have none.
+    """
+
     @cached_property
     def location_identifiers(self) -> frozenset[str]:
         """
@@ -331,6 +340,11 @@ class SceneReader:
     places_by_body_identifier: dict[UUID, ScenePlace] = field(default_factory=dict)
     """
     The furniture or floor each body stands for.
+    """
+
+    semantic_annotations: dict[str, SemanticAnnotation] = field(default_factory=dict)
+    """
+    The annotation of the world each identifier read so far stands for.
     """
 
     @classproperty
@@ -436,6 +450,7 @@ class SceneReader:
                 for place, annotation in zip(furniture, furniture_annotations)
                 if isinstance(annotation, HasSeatPlaces)
             ),
+            semantic_annotations=self.semantic_annotations,
         )
 
     def is_furniture(self, *, annotation: HasRootBody) -> bool:
@@ -467,12 +482,11 @@ class SceneReader:
         """
         for room in self.world.get_semantic_annotations_by_type(Room):
             scene_room = self.name_room(kind=RoomKind.from_room(room=room))
+            self.semantic_annotations[scene_room.identifier] = room
             self.rooms_by_floor_identifier[room.floor.root.id] = scene_room
-            self.name_floor(room=scene_room, floor_body=room.floor.root)
+            self.name_floor(room=scene_room, floor=room.floor)
         if not self.rooms:
-            self.name_floor(
-                room=self.name_room(kind=RoomKind.APARTMENT), floor_body=None
-            )
+            self.name_floor(room=self.name_room(kind=RoomKind.APARTMENT), floor=None)
 
     def name_room(self, *, kind: RoomKind) -> SceneRoom:
         """
@@ -484,22 +498,23 @@ class SceneReader:
         self.rooms.append(room)
         return room
 
-    def name_floor(self, *, room: SceneRoom, floor_body: Body | None) -> None:
+    def name_floor(self, *, room: SceneRoom, floor: Floor | None) -> None:
         """
         Give a room its floor as a place.
 
         :param room: The room the floor is in.
-        :param floor_body: The body of the floor, or none for a room that has none.
+        :param floor: The annotation of the floor, or none for a room that has none.
         """
         name = self.namer.name_entity(type_name=Floor.__name__)
-        floor = ScenePlace(
+        place = ScenePlace(
             identifier=name.identifier,
             label=name.label,
             room_identifier=room.identifier,
         )
-        self.floors_by_room_identifier[room.identifier] = floor
-        if floor_body is not None:
-            self.places_by_body_identifier[floor_body.id] = floor
+        self.floors_by_room_identifier[room.identifier] = place
+        if floor is not None:
+            self.places_by_body_identifier[floor.root.id] = place
+            self.semantic_annotations[place.identifier] = floor
 
     def read_furniture(self, *, annotation: HasRootBody) -> ScenePlace:
         """
@@ -515,6 +530,7 @@ class SceneReader:
             room_identifier=self.find_room(body=annotation.root).identifier,
         )
         self.places_by_body_identifier[annotation.root.id] = place
+        self.semantic_annotations[place.identifier] = annotation
         return place
 
     @staticmethod
@@ -538,6 +554,7 @@ class SceneReader:
         name = self.namer.name_entity(
             type_name=self.read_type_name(annotation=annotation)
         )
+        self.semantic_annotations[name.identifier] = annotation
         return SceneObject(
             identifier=name.identifier,
             label=name.label,

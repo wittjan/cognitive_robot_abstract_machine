@@ -46,6 +46,17 @@ def label_of(*, annotation_class: type) -> str:
     return EntityNamer().name_entity(type_name=annotation_class.__name__).label
 
 
+def label_of_annotation(*, annotation: HasRootBody) -> str:
+    """
+    :return: The words a scene uses for the type the annotation models.
+    """
+    return (
+        EntityNamer()
+        .name_entity(type_name=SceneReader.read_type_name(annotation=annotation))
+        .label
+    )
+
+
 # %% kitchen environment
 def test_kitchen_environment_names_its_bedroom_like_a_bedroom(
     kitchen_scene: GeneralPurposeServiceRobotScene,
@@ -251,3 +262,58 @@ def test_scene_objects_carry_cram_ontology_category_labels(
     )
     assert spawned_scene.objects
     assert all(scene_object.category_labels for scene_object in spawned_scene.objects)
+
+
+# %% world annotations
+def test_every_identifier_stands_for_the_annotation_it_was_read_from(
+    house_sources: list[MeshlessProcthorWorldSource],
+) -> None:
+    """
+    Each room, floor, piece of furniture and object of a house stands for its own
+    annotation of the world: a room of its kind with its floor, and furniture and objects
+    of their type below the floor of their room or their place.
+    """
+    world = house_sources[0].create_world()
+    reader = SceneReader(world=world)
+    scene = reader.read_scene()
+    annotations = scene.semantic_annotations
+    entities = (*scene.rooms, *scene.floors, *scene.furniture, *scene.objects)
+
+    assert set(annotations) == {entity.identifier for entity in entities}
+    assert {id(annotation) for annotation in annotations.values()} <= {
+        id(annotation) for annotation in world.semantic_annotations
+    }
+    assert len({id(annotation) for annotation in annotations.values()}) == len(entities)
+    rooms = {
+        identifier: annotation
+        for identifier, annotation in annotations.items()
+        if isinstance(annotation, Room)
+    }
+    body_annotations = {
+        identifier: annotation
+        for identifier, annotation in annotations.items()
+        if isinstance(annotation, HasRootBody)
+    }
+    assert set(rooms) == {room.identifier for room in scene.rooms}
+    assert set(body_annotations) == {
+        entity.identifier
+        for entity in (*scene.floors, *scene.furniture, *scene.objects)
+    }
+    for room in scene.rooms:
+        assert RoomKind.from_room(room=rooms[room.identifier]) is room.kind
+    for floor in scene.floors:
+        assert rooms[floor.room_identifier].floor is body_annotations[floor.identifier]
+    for place in scene.furniture:
+        annotation = body_annotations[place.identifier]
+        assert label_of_annotation(annotation=annotation) == place.label
+        assert any(
+            ancestor is rooms[place.room_identifier].floor.root
+            for ancestor in reader.walk_up(body=annotation.root)
+        )
+    for scene_object in scene.objects:
+        annotation = body_annotations[scene_object.identifier]
+        assert label_of_annotation(annotation=annotation) == scene_object.label
+        assert any(
+            ancestor is body_annotations[scene_object.place_identifier].root
+            for ancestor in reader.walk_up(body=annotation.root)
+        )

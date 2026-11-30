@@ -363,6 +363,17 @@ class PlanStep(ABC):
         }
 
     @classmethod
+    def required_keywords(cls) -> frozenset[PlanKeyword]:
+        """
+        :return: The keywords every call of this step writes.
+        """
+        return frozenset(
+            keyword
+            for keyword, step_field in cls.keyword_fields().items()
+            if step_field.default is MISSING and step_field.default_factory is MISSING
+        )
+
+    @classmethod
     def coerce_keyword_value(cls, *, keyword: PlanKeyword, value: str) -> str:
         """
         :param keyword: The keyword argument being parsed.
@@ -471,13 +482,10 @@ class PlanStep(ABC):
         step_class = PlanStep.parse_table[key]
         step_fields = step_class.keyword_fields()
         allowed_keywords = set(step_fields)
-        required_keywords = {
-            keyword
-            for keyword, step_field in step_fields.items()
-            if step_field.default is MISSING and step_field.default_factory is MISSING
-        }
         provided_keywords = set(keyword_arguments)
-        if not (required_keywords <= provided_keywords <= allowed_keywords):
+        if not (
+            step_class.required_keywords() <= provided_keywords <= allowed_keywords
+        ):
             raise MalformedPlanStatement(statement_text=line)
         for keyword, value in keyword_arguments.items():
             enum_type = cls.closed_keyword_enums.get(keyword)

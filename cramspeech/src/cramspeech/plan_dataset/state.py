@@ -13,7 +13,7 @@ import string
 
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
-from typing_extensions import Callable
+from typing_extensions import TYPE_CHECKING, Callable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Apple,
     Bottle,
@@ -32,6 +32,10 @@ from cramspeech.plan_dataset.scene import (
     ScenePlace,
     SceneReader,
 )
+
+if TYPE_CHECKING:
+    from semantic_digital_twin.world import World
+    from semantic_digital_twin.world_description.world_entity import Body
 
 
 # %% vocabulary
@@ -660,6 +664,32 @@ class GeneralPurposeServiceRobotState:
     The result produced by the most recent counting or feature-inspection step.
     """
 
+    @classmethod
+    def from_scene(
+        cls,
+        *,
+        scene: GeneralPurposeServiceRobotScene,
+        robot_location: str,
+        people: tuple[PersonState, ...],
+    ) -> GeneralPurposeServiceRobotState:
+        """
+        :param scene: The map.
+        :param robot_location: The identifier of the room or place the robot is at.
+        :param people: The people in the map.
+        :return: The state where every object lies on its place of the scene, the
+            robot's hand is empty and every container is closed.
+        """
+        return cls(
+            robot_location=robot_location,
+            held_object=None,
+            object_locations={
+                scene_object.identifier: scene_object.place_identifier
+                for scene_object in scene.objects
+            },
+            open_containers=frozenset(),
+            people=people,
+        )
+
 
 class SituationKind(StrEnum):
     """
@@ -718,6 +748,33 @@ class EpisodeContext:
     The identifier of the container or object the situation changed, or none on a
     clean map.
     """
+
+    @classmethod
+    def from_world(cls, *, world: World, robot_root: Body) -> EpisodeContext:
+        """
+        :param world: The map the robot acts in.
+        :param robot_root: The root body of the robot.
+        :return: The context of an instruction given now: the robot and the operator in
+            the room the robot stands in, its hand empty, every container closed, and a
+            clean map that hides what the closed containers hold.
+        :raises UnresolvableRoomMembership: If the robot stands over no single room.
+        """
+        reader = SceneReader(world=world)
+        scene = reader.read_scene()
+        robot_location = reader.find_room(body=robot_root).identifier
+        truth_state = GeneralPurposeServiceRobotState.from_scene(
+            scene=scene,
+            robot_location=robot_location,
+            people=(PersonState(name=PersonName.OPERATOR, location=robot_location),),
+        )
+        return cls(
+            scene=scene,
+            truth_state=truth_state,
+            map_state=SituationPerturber.observe_truth(
+                scene=scene, truth_state=truth_state
+            ),
+            situation=SituationKind.CLEAN_MAP,
+        )
 
     @cached_property
     def visible_objects(self) -> tuple[SceneObject, ...]:
@@ -820,14 +877,9 @@ class SituationPerturber:
             name=PersonName.OPERATOR,
             location=random_number_generator.choice(scene.rooms).identifier,
         )
-        truth_state = GeneralPurposeServiceRobotState(
+        truth_state = GeneralPurposeServiceRobotState.from_scene(
+            scene=scene,
             robot_location=random_number_generator.choice(scene.rooms).identifier,
-            held_object=None,
-            object_locations={
-                scene_object.identifier: scene_object.place_identifier
-                for scene_object in scene.objects
-            },
-            open_containers=frozenset(),
             people=(
                 operator,
                 *self.spawn_guests(

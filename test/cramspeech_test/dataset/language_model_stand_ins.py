@@ -14,7 +14,7 @@ from typing_extensions import Any
 
 
 # %% Language model
-@dataclass
+@dataclass(kw_only=True)
 class LanguageModelWritingText:
     """
     Takes the place of :class:`llama_cpp.Llama`: writes the same text for every prompt.
@@ -25,16 +25,22 @@ class LanguageModelWritingText:
     What the model writes.
     """
 
-    completion_settings: list[dict[str, Any]] = field(default_factory=list)
+    prompts: list[str] = field(default_factory=list)
     """
-    The keyword arguments of each :meth:`create_completion` call, in call order.
+    The prompt of each :meth:`create_completion` call, in call order.
     """
 
-    def create_completion(self, prompt: str, **settings: Any) -> dict[str, Any]:
+    completion_settings: list[dict[str, Any]] = field(default_factory=list)
+    """
+    The other keyword arguments of each :meth:`create_completion` call, in call order.
+    """
+
+    def create_completion(self, *, prompt: str, **settings: Any) -> dict[str, Any]:
         """
         :return: :attr:`text` as the one choice of a completion, in the shape llama.cpp
             returns it.
         """
+        self.prompts.append(prompt)
         self.completion_settings.append(settings)
         return {CompletionKey.CHOICES: [{CompletionKey.TEXT: self.text}]}
 

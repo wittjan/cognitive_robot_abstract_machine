@@ -35,20 +35,8 @@ from semantic_digital_twin.predefined_maps.apartment_environment import (
 from semantic_digital_twin.predefined_maps.kitchen_environment import KitchenEnvironment
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Apple, Mug
 
-from ..dataset.dataset_files import HouseFile
-
 
 # %% maps
-@pytest.fixture(scope="session")
-def house_sources() -> list[MeshlessProcthorWorldSource]:
-    """
-    The sources of the houses of the fixture file.
-    """
-    return list(
-        MeshlessProcthorWorldSource.read_houses(file_path=HouseFile.HANDMADE_HOUSES)
-    )
-
-
 @pytest.fixture(scope="session")
 def house_scenes(
     house_sources: list[MeshlessProcthorWorldSource],

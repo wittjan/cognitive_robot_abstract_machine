@@ -25,6 +25,10 @@ classifiers = [
 keywords = ["robotics", "speech recognition", "whisper", "pycram"]
 requires-python = ">=3.11"
 
+[project.optional-dependencies]
+dataset = [
+    "semantic_digital_twin>=26.10.0",
+]
 
 [project.scripts]
 nlp-listen = "cramspeech.speech_node:ListenCommandLine.run"
@@ -35,6 +39,7 @@ include = ["cramspeech*"]
 
 [tool.setuptools.package-data]
 "cramspeech.inference" = ["resources/*"]
+"cramspeech.plan_dataset" = ["resources/*"]
 
 [dependency-groups]
 workspace = [

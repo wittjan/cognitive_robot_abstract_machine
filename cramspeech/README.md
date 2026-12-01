@@ -74,6 +74,37 @@ annotation = context.scene.semantic_annotations["fridge_1"]   # what an identifi
   floor of a world without rooms. Objects found by spoken words have none.
 - The model is loaded on the first instruction and then kept.
 
+## Training the plan model
+
+`cramspeech.plan_training.supervised_fine_tuning` fine-tunes a language model with LoRA on
+the plan dataset and exports the GGUF file `PlanModel` loads. It needs
+[Unsloth](https://github.com/unslothai/unsloth), which is not part of the CRAM workspace,
+because it pins versions of `transformers` and `huggingface-hub` older than the workspace's.
+Install it into an environment of its own, here `~/.envs/unsloth` (Unsloth, TRL, PEFT,
+`datasets`, PyTorch and TensorBoard), and point `PYTHONPATH` at the sources it imports:
+
+```bash
+export PYTHONPATH=$PWD/krrood/krrood-core/src:$PWD/krrood/krrood-serialization/src:$PWD/cramspeech/src
+HIP_VISIBLE_DEVICES=0 ~/.envs/unsloth/bin/python -m cramspeech.plan_training.supervised_fine_tuning \
+    --dataset-directory data/gpsr_plan_dataset_2026-11-30 \
+    --run-directory ~/i/gpsr_planner_runs/plan_model_1
+```
+
+- `--help` lists every setting with its default. `--record-limit 200` with a short
+  `--evaluation-interval-steps` makes a trial run of a few minutes.
+- The model learns only the plans: the system prompt, the map and the instruction are masked
+  out of the loss. The text it trains on is the chat `PlanModel` prompts with, not the
+  chat template of the tokenizer.
+- Every `--evaluation-interval-steps` steps the run computes the validation loss and lets the
+  model write the plans of drawn validation records. It keeps the checkpoint with the most
+  plans exactly right and stops once that share has not improved for
+  `--early-stopping-patience` evaluations.
+- The run directory must not exist yet. The run writes `checkpoints/`, `tensorboard/`
+  (`tensorboard --logdir <run directory>/tensorboard`), `lora_adapter/`, `summary.json` with
+  the scores of the best model on the test files, `merged_model/` with the best model merged
+  at 16 bits, and `merged_model_gguf/` with the GGUF file for `PlanModel`.
+- On an AMD graphics card, `HIP_VISIBLE_DEVICES` selects the card ROCm trains on.
+
 ## Setup
 
 - `cramspeech` is not part of a plain `uv sync`. Install it from the repository root with

@@ -12,11 +12,14 @@ from functools import cached_property
 from pathlib import Path
 
 from krrood.patterns.path_enumeration import PathEnumeration
+from typing_extensions import TYPE_CHECKING
 
-from cramspeech.plan_dataset.generator import GeneratedEpisode
 from cramspeech.plan_dataset.plan_language import PersonName
-from cramspeech.plan_dataset.scene import SceneRoom, ScenePlace
-from cramspeech.plan_dataset.state import EpisodeContext
+
+if TYPE_CHECKING:
+    from cramspeech.plan_dataset.generator import GeneratedEpisode
+    from cramspeech.plan_dataset.scene import SceneRoom, ScenePlace
+    from cramspeech.plan_dataset.state import EpisodeContext
 
 
 # %% resources
@@ -125,6 +128,17 @@ class ChatMessage:
         :return: The message as a training record writes it.
         """
         return {ChatMessageKey.ROLE: self.role, ChatMessageKey.CONTENT: self.content}
+
+    @classmethod
+    def from_json(cls, *, payload: dict[str, str]) -> ChatMessage:
+        """
+        :param payload: The message as :meth:`to_json` writes it.
+        :return: The message.
+        """
+        return cls(
+            role=ChatRole(payload[ChatMessageKey.ROLE]),
+            content=payload[ChatMessageKey.CONTENT],
+        )
 
     def to_chatml_text(self) -> str:
         """

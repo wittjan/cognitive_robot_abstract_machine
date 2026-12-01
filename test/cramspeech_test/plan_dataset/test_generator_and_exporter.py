@@ -15,7 +15,6 @@ import pytest
 from cramspeech.plan_dataset.exporter import (
     DatasetExportConfiguration,
     DatasetExporter,
-    OutputFileName,
     ProcthorHouseFile,
 )
 from cramspeech.plan_dataset.formatting import (
@@ -26,7 +25,11 @@ from cramspeech.plan_dataset.formatting import (
     SingleTurnMapPromptFormatter,
 )
 from cramspeech.plan_dataset.generator import EpisodeGenerator
-from cramspeech.plan_dataset.manifest import DatasetManifest, SplitSummary
+from cramspeech.plan_dataset.manifest import (
+    DatasetManifest,
+    OutputFileName,
+    SplitSummary,
+)
 from cramspeech.plan_dataset.plan_language import (
     InstructionPlan,
     PersonName,

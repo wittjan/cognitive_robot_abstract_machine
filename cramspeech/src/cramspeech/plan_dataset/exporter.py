@@ -31,7 +31,11 @@ from typing_extensions import Iterable, TextIO
 from cramspeech.plan_dataset.exceptions import UnverifiedOraclePlan
 from cramspeech.plan_dataset.formatting import ChatRole, SingleTurnMapPromptFormatter
 from cramspeech.plan_dataset.generator import EpisodeGenerator, GeneratedEpisode
-from cramspeech.plan_dataset.manifest import DatasetManifest, SplitSummary
+from cramspeech.plan_dataset.manifest import (
+    DatasetManifest,
+    OutputFileName,
+    SplitSummary,
+)
 from cramspeech.plan_dataset.plan_language import InstructionPlan, PlanAction
 from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
@@ -41,37 +45,6 @@ from cramspeech.plan_dataset.verifier import PlanVerifier
 
 
 # %% files
-class OutputFileName(StrEnum):
-    """
-    The files the exporter writes into its output directory.
-    """
-
-    TRAIN = "train.jsonl"
-    """
-    The records of the houses to train on.
-    """
-
-    VALIDATION = "validation.jsonl"
-    """
-    The records of the houses to choose checkpoints and settings with.
-    """
-
-    TEST = "test.jsonl"
-    """
-    The records of the houses to report results on.
-    """
-
-    TEST_OUT_OF_DISTRIBUTION = "test_out_of_distribution.jsonl"
-    """
-    The records of maps that are no ProcTHOR houses.
-    """
-
-    MANIFEST = "manifest.json"
-    """
-    What was written.
-    """
-
-
 class ProcthorHouseFile(StrEnum):
     """
     The files of the ProcTHOR-10k archive, one per split, each holding one house per

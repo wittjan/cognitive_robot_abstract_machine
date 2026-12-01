@@ -8,6 +8,39 @@ exporter runs as a script, which the serialized manifest records.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
+
+
+# %% files
+class OutputFileName(StrEnum):
+    """
+    The files the exporter writes into its output directory.
+    """
+
+    TRAIN = "train.jsonl"
+    """
+    The records of the houses to train on.
+    """
+
+    VALIDATION = "validation.jsonl"
+    """
+    The records of the houses to choose checkpoints and settings with.
+    """
+
+    TEST = "test.jsonl"
+    """
+    The records of the houses to report results on.
+    """
+
+    TEST_OUT_OF_DISTRIBUTION = "test_out_of_distribution.jsonl"
+    """
+    The records of maps that are no ProcTHOR houses.
+    """
+
+    MANIFEST = "manifest.json"
+    """
+    What was written.
+    """
 
 
 # %% manifest

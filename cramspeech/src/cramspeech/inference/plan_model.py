@@ -316,10 +316,8 @@ class PlanModel:
         :param instruction: The spoken instruction.
         :param context: The map and where the robot and the operator are.
         :return: The plan of the instruction, whose locations are identifiers of the map.
-        :raises SyntaxError: If the output reached :attr:`maximum_output_token_count`
-            inside a call, so the plan is cut off.
         :raises MalformedPlanStatement: If the output reached
-            :attr:`maximum_output_token_count` between two calls.
+            :attr:`maximum_output_token_count`, so the plan is cut off.
         """
         prompt = self.formatter.format_prompt(context=context, instruction=instruction)
         grammar = PlanGrammar(location_identifiers=context.scene.location_identifiers)

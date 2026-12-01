@@ -322,7 +322,7 @@ class PlanVerifier:
             the operator.
         :return: Whether every step names only allowed or discovered entities, meets its
             preconditions, closes opened containers, and satisfies every goal.
-        :raises SyntaxError: If the text is not Python.
+        :raises MalformedPlanStatement: If a line is no call of the plan language.
         :raises UnknownPlanStep: If a call is no step of the plan language.
         """
         allowed_identifiers = revealed_entity_identifiers | {PersonName.OPERATOR}

@@ -206,3 +206,58 @@ def test_non_canonical_first_keyword_raises_unknown_step(line: str) -> None:
     """
     with pytest.raises(UnknownPlanStep):
         PlanStep.parse_call(line=line)
+
+
+# %% reading without raising
+@pytest.mark.parametrize(
+    "line",
+    [
+        'navigate(location="kitchen_1"',
+        'navigate(location="kitchen_1", location="bedroom_1")',
+        "navigate(location='kitchen_1')",
+        'navigate(location="kitchen_1") trailing',
+    ],
+)
+def test_a_line_that_is_no_plan_call_raises_malformed_statement(line: str) -> None:
+    """
+    Unbalanced parentheses, a repeated keyword, single quotes and trailing text raise
+    :class:`MalformedPlanStatement`, never a raw :class:`SyntaxError`.
+    """
+    with pytest.raises(MalformedPlanStatement):
+        PlanStep.parse_call(line=line)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_error"),
+    [
+        ('navigate(location="kitchen_1"', MalformedPlanStatement),
+        ('navigate(location="kitchen_1")\n\n', MalformedPlanStatement),
+        (
+            'navigate(location="kitchen_1")\ndance(location="kitchen_1")',
+            UnknownPlanStep,
+        ),
+    ],
+)
+def test_reading_text_outside_the_plan_language_returns_the_error(
+    text: str, expected_error: type[Exception]
+) -> None:
+    """
+    Reading plan text hands back the error :meth:`InstructionPlan.from_python_text`
+    raises, so a caller can count unreadable text without catching.
+    """
+    assert type(InstructionPlan.read_python_text(text=text)) is expected_error
+
+
+def test_reading_plan_text_returns_the_plan_it_writes() -> None:
+    """
+    Text in the plan language reads back as the plan that wrote it, quotes and escapes
+    included.
+    """
+    plan = InstructionPlan(
+        commands=(
+            CommandPlan(steps=(NavigateToLocationStep(location_name="kitchen_1"),)),
+            CommandPlan(steps=(SayStep(text='She said "hi"\\ tab\there'),)),
+        )
+    )
+
+    assert InstructionPlan.read_python_text(text=plan.to_python_text()) == plan

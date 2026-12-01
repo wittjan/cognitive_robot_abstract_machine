@@ -5,18 +5,22 @@ arguments, and a blank line between the commands of one instruction.
 
 from __future__ import annotations
 
-import ast
+import json
+import re
 from abc import ABC, abstractmethod
 from dataclasses import Field, MISSING, asdict, dataclass, fields
 from enum import StrEnum
-import json
 
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
 from krrood.utils import recursive_subclasses
 from typing_extensions import Any, Self
 
-from cramspeech.plan_dataset.exceptions import MalformedPlanStatement, UnknownPlanStep
+from cramspeech.plan_dataset.exceptions import (
+    MalformedPlanStatement,
+    PlanLanguageError,
+    UnknownPlanStep,
+)
 
 
 # %% vocabulary
@@ -296,6 +300,32 @@ class SayToken(StrEnum):
     """
 
 
+class PlanCallPart(StrEnum):
+    """
+    The parts of a line of plan text, as the groups of the patterns that read it.
+    """
+
+    ACTION = "action"
+    """
+    The name of the called action.
+    """
+
+    ARGUMENTS = "arguments"
+    """
+    Every keyword argument between the parentheses.
+    """
+
+    KEYWORD = "keyword"
+    """
+    The keyword of one argument.
+    """
+
+    VALUE = "value"
+    """
+    The quoted value of one argument.
+    """
+
+
 class PersonName(StrEnum):
     """
     The names of people every map knows.
@@ -440,58 +470,96 @@ class PlanStep(ABC):
         )
         return f"{self.action_name.value}({arguments})"
 
+    @classproperty
+    def quoted_value_pattern(cls) -> str:
+        """
+        A regular expression for an argument value as :meth:`render_call` writes it: a
+        double-quoted JSON string.
+        """
+        return r'"(?:[^"\\\x00-\x1f]|\\["\\bfnrt]|\\u[0-9a-fA-F]{4})*"'
+
+    @classproperty
+    @memoize
+    def argument_pattern(cls) -> re.Pattern[str]:
+        """
+        One keyword argument of a call.
+        """
+        return re.compile(
+            rf"(?P<{PlanCallPart.KEYWORD}>\w+)="
+            rf"(?P<{PlanCallPart.VALUE}>{cls.quoted_value_pattern})"
+        )
+
+    @classproperty
+    @memoize
+    def call_pattern(cls) -> re.Pattern[str]:
+        """
+        One line of plan text: a call with at least one keyword argument.
+        """
+        argument = rf"\w+={cls.quoted_value_pattern}"
+        return re.compile(
+            rf"(?P<{PlanCallPart.ACTION}>\w+)"
+            rf"\((?P<{PlanCallPart.ARGUMENTS}>{argument}(?:, {argument})*)\)"
+        )
+
+    @classmethod
+    def read_call(cls, *, line: str) -> PlanStep | PlanLanguageError:
+        """
+        :param line: One line of plan text.
+        :return: The step it calls, or the error :meth:`parse_call` raises for it.
+        """
+        call = cls.call_pattern.fullmatch(line)
+        if call is None:
+            return MalformedPlanStatement(statement_text=line)
+        arguments = list(cls.argument_pattern.finditer(call[PlanCallPart.ARGUMENTS]))
+        action_name = call[PlanCallPart.ACTION]
+        if action_name not in PlanAction:
+            return UnknownPlanStep(
+                action_name=action_name,
+                first_keyword=arguments[0][PlanCallPart.KEYWORD],
+            )
+        if not all(
+            argument[PlanCallPart.KEYWORD] in PlanKeyword for argument in arguments
+        ):
+            return MalformedPlanStatement(statement_text=line)
+        keyword_arguments = {
+            PlanKeyword(argument[PlanCallPart.KEYWORD]): json.loads(
+                argument[PlanCallPart.VALUE]
+            )
+            for argument in arguments
+        }
+        if len(keyword_arguments) != len(arguments):
+            return MalformedPlanStatement(statement_text=line)
+        key = (PlanAction(action_name), next(iter(keyword_arguments)))
+        if key not in PlanStep.parse_table:
+            return UnknownPlanStep(action_name=action_name, first_keyword=key[1].value)
+        step_class = PlanStep.parse_table[key]
+        if not (
+            step_class.required_keywords()
+            <= set(keyword_arguments)
+            <= set(step_class.keyword_fields())
+        ):
+            return MalformedPlanStatement(statement_text=line)
+        if any(
+            keyword in cls.closed_keyword_enums
+            and value not in cls.closed_keyword_enums[keyword]
+            for keyword, value in keyword_arguments.items()
+        ):
+            return MalformedPlanStatement(statement_text=line)
+        return step_class.from_keyword_arguments(keyword_arguments=keyword_arguments)
+
     @classmethod
     def parse_call(cls, *, line: str) -> PlanStep:
         """
         :param line: One line of plan text.
         :return: The step it calls.
-        :raises MalformedPlanStatement: If the line is not a call with valid string
-            keyword arguments.
+        :raises MalformedPlanStatement: If the line is not a call with double-quoted
+            keyword arguments that one step takes.
         :raises UnknownPlanStep: If no step is called this way.
         """
-        call = ast.parse(line, mode="eval").body
-        if not (
-            isinstance(call, ast.Call)
-            and isinstance(call.func, ast.Name)
-            and not call.args
-            and call.keywords
-        ):
-            raise MalformedPlanStatement(statement_text=line)
-        if not all(
-            argument.arg is not None
-            and isinstance(argument.value, ast.Constant)
-            and isinstance(argument.value.value, str)
-            for argument in call.keywords
-        ):
-            raise MalformedPlanStatement(statement_text=line)
-        if call.func.id not in PlanAction:
-            first_keyword = call.keywords[0].arg or ""
-            raise UnknownPlanStep(action_name=call.func.id, first_keyword=first_keyword)
-        if not all(argument.arg in PlanKeyword for argument in call.keywords):
-            raise MalformedPlanStatement(statement_text=line)
-        keyword_arguments = {
-            PlanKeyword(argument.arg): str(argument.value.value)
-            for argument in call.keywords
-            if argument.arg is not None and isinstance(argument.value, ast.Constant)
-        }
-        if len(keyword_arguments) != len(call.keywords):
-            raise MalformedPlanStatement(statement_text=line)
-        key = (PlanAction(call.func.id), next(iter(keyword_arguments)))
-        if key not in PlanStep.parse_table:
-            raise UnknownPlanStep(action_name=call.func.id, first_keyword=key[1].value)
-        step_class = PlanStep.parse_table[key]
-        step_fields = step_class.keyword_fields()
-        allowed_keywords = set(step_fields)
-        provided_keywords = set(keyword_arguments)
-        if not (
-            step_class.required_keywords() <= provided_keywords <= allowed_keywords
-        ):
-            raise MalformedPlanStatement(statement_text=line)
-        for keyword, value in keyword_arguments.items():
-            enum_type = cls.closed_keyword_enums.get(keyword)
-            if enum_type is not None and value not in enum_type:
-                raise MalformedPlanStatement(statement_text=line)
-        return step_class.from_keyword_arguments(keyword_arguments=keyword_arguments)
+        step = cls.read_call(line=line)
+        if isinstance(step, PlanLanguageError):
+            raise step
+        return step
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -783,16 +851,19 @@ class CommandPlan:
         return "\n".join(step.render_call() for step in self.steps)
 
     @classmethod
-    def from_python_text(cls, *, text: str) -> CommandPlan:
+    def read_python_text(cls, *, text: str) -> CommandPlan | PlanLanguageError:
         """
         :param text: One call per line.
-        :return: The plan the text writes.
-        :raises MalformedPlanStatement: If the text has no calls.
+        :return: The plan the text writes, or why the text is no command plan.
         """
         lines = text.splitlines()
         if not lines or any(not line.strip() for line in lines):
-            raise MalformedPlanStatement(statement_text=text)
-        return cls(steps=tuple(PlanStep.parse_call(line=line) for line in lines))
+            return MalformedPlanStatement(statement_text=text)
+        steps = [PlanStep.read_call(line=line) for line in lines]
+        errors = [step for step in steps if isinstance(step, PlanLanguageError)]
+        if errors:
+            return errors[0]
+        return cls(steps=tuple(step for step in steps if isinstance(step, PlanStep)))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -820,18 +891,39 @@ class InstructionPlan:
         return "\n\n".join(command.to_python_text() for command in self.commands)
 
     @classmethod
+    def read_python_text(cls, *, text: str) -> InstructionPlan | PlanLanguageError:
+        """
+        :param text: Command plans separated by a blank line.
+        :return: The plan the text writes, or the error :meth:`from_python_text` raises
+            for it.
+        """
+        if not text.strip():
+            return MalformedPlanStatement(statement_text=text)
+        commands = [
+            CommandPlan.read_python_text(text=command_text)
+            for command_text in text.split("\n\n")
+        ]
+        errors = [
+            command for command in commands if isinstance(command, PlanLanguageError)
+        ]
+        if errors:
+            return errors[0]
+        return cls(
+            commands=tuple(
+                command for command in commands if isinstance(command, CommandPlan)
+            )
+        )
+
+    @classmethod
     def from_python_text(cls, *, text: str) -> InstructionPlan:
         """
         :param text: Command plans separated by a blank line.
         :return: The plan the text writes.
-        :raises MalformedPlanStatement: If the text or a command block is empty.
-        :raises SyntaxError: If a line is not Python.
+        :raises MalformedPlanStatement: If the text, a command block or a line is no
+            plan text.
+        :raises UnknownPlanStep: If a line calls no step of the plan language.
         """
-        if not text.strip():
-            raise MalformedPlanStatement(statement_text=text)
-        return cls(
-            commands=tuple(
-                CommandPlan.from_python_text(text=command_text)
-                for command_text in text.split("\n\n")
-            )
-        )
+        plan = cls.read_python_text(text=text)
+        if isinstance(plan, PlanLanguageError):
+            raise plan
+        return plan

@@ -5,6 +5,7 @@ the plan language, plans the verifier rejects and records over the token budget.
 
 from __future__ import annotations
 
+from abc import ABC
 from dataclasses import dataclass
 
 from krrood.exceptions import DataclassException
@@ -95,7 +96,14 @@ class UnresolvableRoomMembership(DataclassException):
 
 # %% plan language
 @dataclass(kw_only=True)
-class MalformedPlanStatement(DataclassException):
+class PlanLanguageError(DataclassException, ABC):
+    """
+    Raised when text is not in the plan language.
+    """
+
+
+@dataclass(kw_only=True)
+class MalformedPlanStatement(PlanLanguageError):
     """
     Raised when a line of plan text is not a call with string keyword arguments.
     """
@@ -113,7 +121,7 @@ class MalformedPlanStatement(DataclassException):
 
 
 @dataclass(kw_only=True)
-class UnknownPlanStep(DataclassException):
+class UnknownPlanStep(PlanLanguageError):
     """
     Raised when a call names an action and first keyword that no plan step has.
     """

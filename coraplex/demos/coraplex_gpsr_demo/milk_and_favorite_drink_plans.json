@@ -1,0 +1,17 @@
+{
+  "plans": [
+    [
+      {"action": "say", "text": "I will pick up the milk from the sideboard and put it on the dining table"},
+      {"action": "navigate", "location": "sideboard"},
+      {"action": "pick_up", "object": "milk"},
+      {"action": "navigate", "location": "dining table"},
+      {"action": "place", "location": "dining table", "object": "milk"}
+    ],
+    [
+      {"action": "say", "text": "I will find the person in the kitchen and ask what their favorite drink is"},
+      {"action": "navigate", "location": "kitchen"},
+      {"action": "find", "person": "person"},
+      {"action": "say", "text": "What is your favorite drink?"}
+    ]
+  ]
+}

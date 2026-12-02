@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from coraplex.exceptions import NoFloorBelowRobot, NotOnASingleLevelException
+from coraplex.locations.locations import ReachabilityLocation
 from coraplex.robot_plans.actions.core.exceptions import NavigationGoalOutsideFreeSpace
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import (
@@ -26,6 +27,7 @@ from coraplex.robot_plans.mixins import (
     ReattachesBranches,
 )
 from cramph.composites import Parallel, PausedUntilTrue
+from cramph.context import StatechartContext
 from giskardpy.motion_statechart.tasks.drive_tasks import (
     MobileBasePoseGoal,
     DifferentialDriveBaseGoal,
@@ -37,6 +39,8 @@ from giskardpy.motion_statechart.monitors.joint_monitors import (
 )
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPosition
 from giskardpy.motion_statechart.tasks.pointing import Pointing
+from krrood.entity_query_language.factories import a, variable
+from krrood.entity_query_language.query.match import Match
 from semantic_digital_twin.exceptions import MissingMovableJointError
 from semantic_digital_twin.reasoning.predicates import InsideOf
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
@@ -48,9 +52,11 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
     Point2,
     Point3,
+    Pose,
     Pose2D,
     Vector3,
 )
+from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.world_description.graph_of_convex_sets.adjoining import (
@@ -196,6 +202,31 @@ class PathPlanningNavigateAction(
     How far the top of a floor may lie above the robot's base, in m, for the robot to
     still stand on it, and how far apart the tops of two floors of one storey may lie.
     """
+
+    @classmethod
+    def from_reachable_target(
+        cls,
+        *,
+        target_pose: Pose,
+        arm: Arm,
+        context: StatechartContext,
+        obstacle_clearance: float,
+    ) -> Match[PathPlanningNavigateAction]:
+        """
+        :param target_pose: What the robot drives up to.
+        :param arm: The arm that is to reach `target_pose` from where the robot stops.
+        :param context: The context of the plan, whose robot drives.
+        :param obstacle_clearance: See :attr:`obstacle_clearance`.
+        :return: A drive to a spot from which `arm` reaches `target_pose`, each such
+            spot tried until one can be driven to.
+        """
+        standing_poses = ReachabilityLocation(
+            target_pose=target_pose, arm=arm, context=context
+        )
+        return a(cls)(
+            planar_goal_pose=variable(Pose2D, domain=standing_poses),
+            obstacle_clearance=obstacle_clearance,
+        )
 
     def create_steps(self) -> list[StatechartNode]:
         return [

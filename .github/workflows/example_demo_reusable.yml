@@ -14,6 +14,11 @@ on:
         description: "Lowercase repository name with tag"
         required: true
         type: string
+      extras:
+        description: "Optional dependencies of the workspace the script needs"
+        required: false
+        type: string
+        default: "dev,doc"
 
 jobs:
   test:
@@ -55,8 +60,8 @@ jobs:
           cd cognitive_robot_abstract_machine
           source /opt/ros/cram-env/bin/activate
           sudo apt-get update
-          sudo apt-get install -y xvfb libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libegl1
-          uv sync --extra dev,doc --active
+          sudo apt-get install -y xvfb libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libegl1 libportaudio2
+          uv sync --extra ${{ inputs.extras }} --active
 
       - name: Restore cache
         uses: actions/cache/restore@v4

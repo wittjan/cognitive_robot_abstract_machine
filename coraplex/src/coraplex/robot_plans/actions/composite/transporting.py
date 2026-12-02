@@ -87,25 +87,8 @@ class TransportAction(SequentialAction):
                 context=context,
                 number_of_grasps=number_of_grasps,
             ),
-            place=a(MoveAndPlaceAction)(
-                carry=a(CarryAction)(
-                    navigate=a(NavigateAction)(
-                        planar_goal_pose=variable(
-                            Pose2D,
-                            domain=ReachabilityLocation(
-                                target_pose=goal_pose,
-                                arm=arm,
-                                context=context,
-                            ),
-                        )
-                    ),
-                    holding_arms=[arm],
-                ),
-                face_and_look_at=a(FaceAndLookAtAction)(
-                    face_at=a(FaceAtAction)(look_target=goal_pose),
-                    look_at=a(LookAtAction)(look_target=goal_pose),
-                ),
-                place=a(PlaceAction)(arm=arm, graspable=graspable, goal_pose=goal_pose),
+            place=MoveAndPlaceAction.from_reachable_goal_pose(
+                graspable=graspable, goal_pose=goal_pose, arm=arm, context=context
             ),
         )
 
@@ -191,6 +174,43 @@ class MoveAndPlaceAction(SequentialAction):
                 look_at=LookAtAction(look_target=goal_pose),
             ),
             place=PlaceAction(arm=arm, graspable=graspable, goal_pose=goal_pose),
+        )
+
+    @classmethod
+    def from_reachable_goal_pose(
+        cls,
+        *,
+        graspable: IsGraspable,
+        goal_pose: Pose,
+        arm: Arm,
+        context: StatechartContext,
+    ) -> Match[MoveAndPlaceAction]:
+        """
+        :param graspable: The object to put down.
+        :param goal_pose: Where to put the object down.
+        :param arm: The arm that holds the object.
+        :param context: The context of the plan the steps run in, whose robot performs
+            them.
+        :return: The step placing the object, with the standing pose left open among
+            those from which `arm` reaches `goal_pose`.
+        """
+        return a(cls)(
+            carry=a(CarryAction)(
+                navigate=a(NavigateAction)(
+                    planar_goal_pose=variable(
+                        Pose2D,
+                        domain=ReachabilityLocation(
+                            target_pose=goal_pose, arm=arm, context=context
+                        ),
+                    )
+                ),
+                holding_arms=[arm],
+            ),
+            face_and_look_at=a(FaceAndLookAtAction)(
+                face_at=a(FaceAtAction)(look_target=goal_pose),
+                look_at=a(LookAtAction)(look_target=goal_pose),
+            ),
+            place=a(PlaceAction)(arm=arm, graspable=graspable, goal_pose=goal_pose),
         )
 
     def create_steps(self) -> list[StatechartNode]:

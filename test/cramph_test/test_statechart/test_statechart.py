@@ -49,6 +49,7 @@ from cramph.node import (
 )
 from cramph.node import ThreadPayloadMonitor
 from cramph.monitors import (
+    Log,
     Print,
     Pulse,
     CountSeconds,
@@ -167,6 +168,25 @@ def test_statechart_to_dot(tmp_path) -> None:
     node1.success_condition = node2.observes_true
     end.start_condition = logic_and(node1.observes_true, node2.observes_true)
     msc.draw(file_name=tmp_path / "muh.pdf")
+
+
+def test_a_log_node_logs_its_message_once_when_it_starts(caplog) -> None:
+    """
+    A running log node writes its message to the log once, however often it is ticked,
+    and observes true.
+    """
+    executor = StatechartExecutor(context=StatechartContext(world=World()))
+    statechart = Statechart(context=executor.context)
+    log_node = Log(message="muh")
+    statechart.add_node(node=log_node)
+
+    with caplog.at_level(logging.INFO, logger=Log.__module__):
+        executor.compile(statechart=statechart)
+        executor.tick()
+        executor.tick()
+
+    assert [record.getMessage() for record in caplog.records] == [log_node.message]
+    assert log_node.observation_state == ObservationStateValue.TRUE
 
 
 def test_print() -> None:

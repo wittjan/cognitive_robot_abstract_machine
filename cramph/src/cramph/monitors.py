@@ -1,3 +1,11 @@
+"""
+Statechart nodes that watch the run or report from it: tick and time counters, pulses
+and messages written to the console or the log.
+"""
+
+from __future__ import annotations
+
+import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import field, dataclass
@@ -43,6 +51,30 @@ class Print(EndedByOwner, StatechartNode):
 
     def on_tick(self) -> ObservationStateValue:
         print(self.message)
+        return ObservationStateValue.TRUE
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class Log(EndedByOwner, StatechartNode):
+    """
+    Writes a message to the log at info level once it starts, and observes true.
+    """
+
+    message: str
+    """
+    The text written to the log.
+    """
+
+    def on_start(self) -> None:
+        """
+        Write :attr:`message` to the log, see :meth:`StatechartNode.on_start`.
+        """
+        logging.getLogger(__name__).info(self.message)
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        Observe true on every tick, see :meth:`StatechartNode.on_tick`.
+        """
         return ObservationStateValue.TRUE
 
 

@@ -38,6 +38,7 @@ from cramph.monitors import (
     CountSeconds,
     CountSimulationTimeSeconds,
     CountTicks,
+    Log,
     Print,
     Pulse,
 )
@@ -128,6 +129,7 @@ def _cases() -> list[NodeRoundTripCase]:
             ],
         ),
         NodeRoundTripCase(CheckTickCount, lambda world: [CheckTickCount(threshold=3)]),
+        NodeRoundTripCase(Log, lambda world: [Log(message="message")]),
         NodeRoundTripCase(Print, lambda world: [Print(message="message")]),
         NodeRoundTripCase(CountSeconds, lambda world: [CountSeconds(seconds=1.5)]),
         NodeRoundTripCase(

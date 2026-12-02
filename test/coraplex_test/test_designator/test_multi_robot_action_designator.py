@@ -90,6 +90,7 @@ from giskardpy.motion_statechart.weights import DefaultWeights
 from krrood.entity_query_language.factories import a, variable
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
+    Point2,
     Point3,
     Quaternion,
     Vector3,
@@ -950,6 +951,55 @@ def test_gcs_navigation_plans_from_the_given_start(multiple_robot_apartment_cont
     assert (float(first_waypoint.x), float(first_waypoint.y)) == pytest.approx(
         (float(start.x), float(start.y))
     )
+
+
+def place_robot_inside_an_obstacle_margin(
+    *, world: World, robot: AbstractRobot, action: PathPlanningNavigateAction
+) -> Point2:
+    """
+    Stands the robot 1 cm closer to the apartment's main table than its navigable space
+    allows.
+
+    :param world: The apartment world.
+    :param robot: The robot to move.
+    :param action: The navigation whose navigable space the robot is placed outside of.
+    :return: The free point nearest where the robot now stands, in the world's frame.
+    """
+    navigable_space = action._floor.navigable_space(
+        robot=robot, margin=action.obstacle_clearance
+    )
+    table = Point2.from_pose(world.get_body_by_name("table_area_main").global_pose)
+    edge = world.transform(navigable_space.nearest_free_point(point=table), world.root)
+    towards_the_table = table.to_np()[:2] - edge.to_np()[:2]
+    inside_the_margin = edge.to_np()[:2] + 0.01 * towards_the_table / np.linalg.norm(
+        towards_the_table
+    )
+    robot.root.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+        *inside_the_margin, float(robot.root.global_pose.z), reference_frame=world.root
+    )
+    world.notify_state_change()
+    return edge
+
+
+def test_gcs_navigation_leaves_from_the_free_point_nearest_a_robot_too_close_to_an_obstacle(
+    multiple_robot_apartment_context,
+):
+    """
+    A robot that stopped closer to furniture than its base radius still drives off, from
+    the free point nearest where it stands.
+    """
+    world, robot, extensions = multiple_robot_apartment_context
+    action = PathPlanningNavigateAction(
+        planar_goal_pose=Pose2D.from_xy_yaw(x=5, y=1, reference_frame=world.root)
+    )
+    attach_to_statechart(action, extensions)
+    edge = place_robot_inside_an_obstacle_margin(
+        world=world, robot=robot, action=action
+    )
+
+    first_waypoint = world.transform(action._waypoints()[0], world.root)
+
+    assert first_waypoint.to_np()[:2] == pytest.approx(edge.to_np()[:2], abs=1e-6)
 
 
 def test_gcs_navigation_plans_on_the_floor_the_robot_stands_on(

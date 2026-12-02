@@ -318,9 +318,9 @@ class PathPlanningNavigateAction(
         """
         The points the robot travels through to get from :attr:`start` to the target.
 
-        :return: The path, beginning at :attr:`start` and ending at the target's
-            position, each waypoint in the frame of the free space above the floor it
-            lies on.
+        :return: The path, beginning at the free point nearest :attr:`start`, which is
+            :attr:`start` itself where it is free, and ending at the target's position,
+            each waypoint in the frame of the free space above the floor it lies on.
         :raises NavigationGoalOutsideFreeSpace: If the base cannot stand at the target.
         """
         start_floor = self._floor
@@ -341,6 +341,7 @@ class PathPlanningNavigateAction(
             floor.navigable_space(robot=self.robot, margin=self.obstacle_clearance)
             for floor in floors
         ]
+        start_free_space = free_spaces[floors.index(start_floor)]
         goal_free_space = free_spaces[floors.index(target_floor)]
         target_in_free_space = self.world.transform(
             target_position, goal_free_space.search_space.reference_frame
@@ -351,8 +352,10 @@ class PathPlanningNavigateAction(
             world=self.world, free_spaces=free_spaces
         ).path_from_to(
             start=PlaceInFreeSpace(
-                free_space=free_spaces[floors.index(start_floor)],
-                position=self._start_position,
+                free_space=start_free_space,
+                position=start_free_space.nearest_free_point(
+                    point=self._start_position
+                ),
             ),
             goal=PlaceInFreeSpace(free_space=goal_free_space, position=target_position),
         )

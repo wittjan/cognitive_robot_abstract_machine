@@ -197,6 +197,12 @@ class VerificationFailureKind(StrEnum):
     The robot acts on an object phrase without first finding or seeing it.
     """
 
+    OBJECT_MAPPED_ELSEWHERE = "object_mapped_elsewhere"
+    """
+    The robot picks up an object by its identifier where neither the map nor the plan
+    itself put it, so it could only know the object is there by chance.
+    """
+
     PERSON_NOT_DISCOVERED = "person_not_discovered"
     """
     The robot acts on a person phrase without first finding or knowing the person.
@@ -241,6 +247,12 @@ class VerificationSession:
     state: GeneralPurposeServiceRobotState
     """
     The current robot, object, container, and person state.
+    """
+
+    believed_object_locations: dict[str, str] = field(default_factory=dict)
+    """
+    Where the robot believes each object it knows by identifier lies: the place the
+    map shows, or the place the plan put it.
     """
 
     discovered_objects_by_phrase: dict[str, tuple[str, ...]] = field(
@@ -310,6 +322,7 @@ class PlanVerifier:
         plan_text: str,
         scene: GeneralPurposeServiceRobotScene,
         truth_state: GeneralPurposeServiceRobotState,
+        map_state: GeneralPurposeServiceRobotState,
         goals: tuple[GoalSpecification, ...],
         revealed_entity_identifiers: frozenset[str],
     ) -> VerificationResult:
@@ -317,6 +330,7 @@ class PlanVerifier:
         :param plan_text: The plan to verify.
         :param scene: The map the plan runs in.
         :param truth_state: What is true when the plan starts.
+        :param map_state: What the map of the prompt shows when the plan starts.
         :param goals: What the plan must achieve.
         :param revealed_entity_identifiers: The identifiers the plan may name besides
             the operator.
@@ -329,7 +343,10 @@ class PlanVerifier:
         truth_entity_identifiers = self.all_scene_identifiers(
             scene=scene, state=truth_state
         )
-        session = VerificationSession(state=truth_state)
+        session = VerificationSession(
+            state=truth_state,
+            believed_object_locations=map_state.object_locations,
+        )
         executed_steps: list[ExecutedStep] = []
         for step in InstructionPlan.from_python_text(text=plan_text).steps:
             if self.uses_unrevealed_entity(
@@ -982,8 +999,9 @@ class PlanVerifier:
         allowed_identifiers: frozenset[str],
     ) -> StepOutcome:
         """
-        :return: The session with the object in the hand, if the hand is empty and the
-            robot stands at the accessible object's place.
+        :return: The session with the object in the hand, if the hand is empty, the
+            robot stands at the accessible object's place, and it found the object
+            there or believes it there.
         """
         state = session.state
         if state.held_object is not None:
@@ -1013,6 +1031,15 @@ class PlanVerifier:
         ):
             return StepOutcome(
                 session=session, failure_kind=VerificationFailureKind.CONTAINER_CLOSED
+            )
+        if (
+            step.object_name.casefold() not in session.discovered_objects_by_phrase
+            and session.believed_object_locations.get(object_or_failure)
+            != place_identifier
+        ):
+            return StepOutcome(
+                session=session,
+                failure_kind=VerificationFailureKind.OBJECT_MAPPED_ELSEWHERE,
             )
         remaining_objects = {
             identifier: existing_place
@@ -1085,6 +1112,8 @@ class PlanVerifier:
                     object_locations=state.object_locations
                     | {object_or_failure: step.location_name},
                 ),
+                believed_object_locations=session.believed_object_locations
+                | {object_or_failure: step.location_name},
                 held_object_aliases=frozenset(),
                 placed_objects_by_phrase=updated_placed,
                 person_beside_robot=None,

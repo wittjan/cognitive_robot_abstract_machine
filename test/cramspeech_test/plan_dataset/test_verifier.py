@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ast
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from random import Random
 
@@ -81,6 +81,7 @@ def test_giving_an_object_the_robot_does_not_hold_fails(
         plan_text=give.render_call(),
         scene=house_context.scene,
         truth_state=house_context.truth_state,
+        map_state=house_context.map_state,
         goals=(),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers,
     )
@@ -101,6 +102,7 @@ def test_picking_up_an_object_away_from_its_place_fails(
         plan_text=pick_up.render_call(),
         scene=house_context.scene,
         truth_state=house_context.truth_state,
+        map_state=house_context.map_state,
         goals=(),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers,
     )
@@ -123,6 +125,7 @@ def test_naming_an_identifier_the_prompt_did_not_show_fails(
         plan_text=navigate.render_call(),
         scene=house_context.scene,
         truth_state=house_context.truth_state,
+        map_state=house_context.map_state,
         goals=(),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers
         - {place_identifier},
@@ -155,12 +158,72 @@ def test_picking_up_an_object_from_a_closed_container_fails(
         plan_text=plan_text,
         scene=house_context.scene,
         truth_state=house_context.truth_state,
+        map_state=house_context.map_state,
         goals=(),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers
         | {hidden_identifier},
     )
 
     assert result.failure_kind is VerificationFailureKind.CONTAINER_CLOSED
+
+
+def test_picking_up_by_an_identifier_the_map_places_elsewhere_fails(
+    household: HouseholdScenario,
+) -> None:
+    """
+    The mug has moved from the kitchen table to the shelf since the map was made, so the
+    robot at the shelf cannot know that the mug it would pick up is ``mug_1``.
+    """
+    plan_text = "\n".join(
+        [
+            NavigateToLocationStep(location_name="shelf_1").render_call(),
+            PickUpStep(object_name="mug_1").render_call(),
+        ]
+    )
+
+    result = PlanVerifier().verify_plan(
+        plan_text=plan_text,
+        scene=household.scene,
+        truth_state=replace(
+            household.truth_state,
+            object_locations=household.truth_state.object_locations
+            | {"mug_1": "shelf_1"},
+        ),
+        map_state=household.map_state,
+        goals=(),
+        revealed_entity_identifiers=household.revealed_entity_identifiers,
+    )
+
+    assert result.failure_kind is VerificationFailureKind.OBJECT_MAPPED_ELSEWHERE
+
+
+def test_picking_up_by_identifier_where_the_plan_put_the_object_verifies(
+    household: HouseholdScenario,
+) -> None:
+    """
+    The robot knows where it placed an object, so it may pick it up there again by its
+    identifier although the map shows it elsewhere.
+    """
+    plan_text = "\n".join(
+        [
+            NavigateToLocationStep(location_name="kitchen_table_1").render_call(),
+            PickUpStep(object_name="mug_1").render_call(),
+            NavigateToLocationStep(location_name="shelf_1").render_call(),
+            PlaceStep(object_name="mug_1", location_name="shelf_1").render_call(),
+            PickUpStep(object_name="mug_1").render_call(),
+        ]
+    )
+
+    result = PlanVerifier().verify_plan(
+        plan_text=plan_text,
+        scene=household.scene,
+        truth_state=household.truth_state,
+        map_state=household.map_state,
+        goals=(),
+        revealed_entity_identifiers=household.revealed_entity_identifiers,
+    )
+
+    assert result.is_verified
 
 
 # %% helpers
@@ -234,6 +297,7 @@ def test_open_find_pick_up_close_place_and_chained_give_verify(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=goals,
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -252,6 +316,7 @@ def test_open_goal_allows_keeping_target_container_open(
         plan_text='navigate(location="fridge_1")\nopen(location="fridge_1")',
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=(
             GoalSpecification(
                 action=OpenStep,
@@ -301,6 +366,7 @@ def test_find_with_category_color_and_superlative_verifies(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=goals,
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -351,6 +417,7 @@ def test_count_find_out_and_say_result_verify_across_commands(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=goals,
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -410,6 +477,7 @@ def test_count_people_follow_guide_and_speech_verify(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=goals,
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -446,6 +514,7 @@ def test_sequential_find_person_overwrites_earlier_binding(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=goals,
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -461,6 +530,7 @@ def test_blue_shirt_does_not_match_blue_t_shirt(household: HouseholdScenario) ->
         plan_text='navigate(location="living_room_1")\nfind(person="blue shirt")',
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=(),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -468,6 +538,7 @@ def test_blue_shirt_does_not_match_blue_t_shirt(household: HouseholdScenario) ->
         plan_text='navigate(location="living_room_1")\nfind(person="blue t-shirt")',
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=(
             GoalSpecification(
                 action=FindPersonStep,
@@ -527,6 +598,7 @@ def test_moving_an_object_verifies_on_a_house_and_the_kitchen(
             plan_text=plan_text,
             scene=context.scene,
             truth_state=context.truth_state,
+            map_state=context.map_state,
             goals=goals,
             revealed_entity_identifiers=context.revealed_entity_identifiers,
         )
@@ -669,6 +741,7 @@ def test_a_broken_precondition_fails_with_its_kind(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=(),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -708,6 +781,7 @@ def test_spoken_phrase_place_and_give_without_prior_find_fail(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=holding_state,
+        map_state=holding_state,
         goals=(),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -735,6 +809,7 @@ def test_missing_required_superlative_fails_goal_satisfaction(
         plan_text='navigate(location="kitchen_table_1")\nfind(object="apple")',
         scene=household.scene,
         truth_state=household.truth_state,
+        map_state=household.map_state,
         goals=goals,
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
@@ -993,6 +1068,7 @@ class CommandPlanExample:
                 plan_text="\n".join(plan),
                 scene=household.scene,
                 truth_state=household.truth_state,
+                map_state=household.map_state,
                 goals=tuple(goal.to_goal_specification() for goal in self.goals),
                 revealed_entity_identifiers=household.revealed_entity_identifiers
                 | frozenset(self.spoken_names),

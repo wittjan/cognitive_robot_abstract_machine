@@ -104,6 +104,12 @@ class HouseholdScenario:
     the colors of the objects.
     """
 
+    map_state: GeneralPurposeServiceRobotState
+    """
+    What the map shows: the truth without the guests and without what lies inside the
+    closed fridge.
+    """
+
     revealed_entity_identifiers: frozenset[str]
     """
     Every room, place and visible object, and the people the map shows.
@@ -234,6 +240,14 @@ def household() -> HouseholdScenario:
     return HouseholdScenario(
         scene=scene,
         truth_state=truth_state,
+        map_state=replace(
+            SituationPerturber.observe_truth(scene=scene, truth_state=truth_state),
+            people=tuple(
+                person
+                for person in truth_state.people
+                if person.name == PersonName.OPERATOR
+            ),
+        ),
         revealed_entity_identifiers=frozenset(
             {
                 *(room.identifier for room in scene.rooms),
@@ -253,19 +267,9 @@ def household_context(household: HouseholdScenario) -> EpisodeContext:
     The household as an episode on a clean map, which shows no guests and nothing inside
     the closed fridge.
     """
-    truth_state = household.truth_state
     return EpisodeContext(
         scene=household.scene,
-        truth_state=truth_state,
-        map_state=replace(
-            SituationPerturber.observe_truth(
-                scene=household.scene, truth_state=truth_state
-            ),
-            people=tuple(
-                person
-                for person in truth_state.people
-                if person.name == PersonName.OPERATOR
-            ),
-        ),
+        truth_state=household.truth_state,
+        map_state=household.map_state,
         situation=SituationKind.CLEAN_MAP,
     )

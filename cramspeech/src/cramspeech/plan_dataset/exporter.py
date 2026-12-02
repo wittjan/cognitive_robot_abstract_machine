@@ -552,6 +552,7 @@ class DatasetExporter:
             plan_text=plan_text,
             scene=context.scene,
             truth_state=context.truth_state,
+            map_state=context.map_state,
             goals=episode.goals,
             revealed_entity_identifiers=formatted_episode.revealed_entity_identifiers,
         )

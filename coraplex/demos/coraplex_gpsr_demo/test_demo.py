@@ -43,7 +43,7 @@ def main() -> None:
     stands within its arm's reach of the person it asked.
     """
     plans = InstructionPlans.from_json(json.loads(CheckFile.PLANS.read_text()))
-    demonstration = InstructedDemonstration(plans=plans)
+    demonstration = InstructedDemonstration(plans=plans, headless=True)
     world = demonstration.run()
 
     milk = world.get_semantic_annotation_by_name(SceneName.MILK)

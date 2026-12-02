@@ -1179,7 +1179,8 @@ class HasSupportingSurface(IsStorageSpace, Mixin):
         ..warning:: Calling this method when the self.supporting_surface is None will cause the method to calculate the
             surface and add it to the world, resulting in model updates being published if the synchronizer is running.
 
-        :param body_to_sample_for: The physical object to sample points for.
+        :param body_to_sample_for: The physical object to sample points for, each point
+            where its origin lies when its bottom rests on the surface.
         :param category_of_interest: The type of object sample points around.
         :param amount: The number of points to sample.
 
@@ -1192,22 +1193,21 @@ class HasSupportingSurface(IsStorageSpace, Mixin):
                 return []
 
         largest_xy_object_dimension = 0.1
-        z_object_dimension = 0.0
+        origin_height = 0.0
+        edge_clearance = 0.0
         if body_to_sample_for:
-            largest_xy_object_dimension = body_to_sample_for.root.combined_mesh.extents[
-                :2
-            ].max()
-            z_object_dimension = body_to_sample_for.root.combined_mesh.extents[2]
+            mesh = body_to_sample_for.root.combined_mesh
+            largest_xy_object_dimension = mesh.extents[:2].max()
+            origin_height = -mesh.bounds[0][2]
+            edge_clearance = largest_xy_object_dimension / 2
 
         self_max_z = self.supporting_surface.area.max_point.z
-        z_coordinate = np.full(
-            (amount, 1),
-            self_max_z + (z_object_dimension / 2),
-        )
+        z_coordinate = np.full((amount, 1), self_max_z + origin_height)
 
         surface_circuit = self._build_surface_sampler(
             category_of_interest=category_of_interest,
             object_bloat=largest_xy_object_dimension,
+            edge_clearance=edge_clearance,
         )
 
         if surface_circuit is None:
@@ -1227,8 +1227,10 @@ class HasSupportingSurface(IsStorageSpace, Mixin):
 
     def _build_surface_sampler(
         self,
+        *,
         category_of_interest: type[SemanticAnnotation] | None = None,
         object_bloat: float = 0.1,
+        edge_clearance: float = 0.0,
     ):
         """
         Build a probabilistic circuit representing the supporting surface, truncated by
@@ -1237,9 +1239,10 @@ class HasSupportingSurface(IsStorageSpace, Mixin):
 
         :param category_of_interest: The type of object sample points around.
         :param object_bloat: The amount of bloat to apply to the object event.
+        :param edge_clearance: How far inside the surface's edges every sample lies.
         """
         truncated_event_2d = self._2d_surface_sample_space_excluding_objects(
-            object_bloat
+            object_bloat=object_bloat, edge_clearance=edge_clearance
         )
 
         objects_of_interest = (
@@ -1257,15 +1260,25 @@ class HasSupportingSurface(IsStorageSpace, Mixin):
         else:
             return uniform_measure_of_event(truncated_event_2d)
 
-    def _2d_surface_sample_space_excluding_objects(self, object_bloat: float) -> Event:
+    def _2d_surface_sample_space_excluding_objects(
+        self, *, object_bloat: float, edge_clearance: float = 0.0
+    ) -> Event:
         """
         Compute a 2D event representing the supporting surface, truncated by the objects
         on the surface.
 
         :param object_bloat: The amount of bloat to apply to the object events.
+        :param edge_clearance: How far the event keeps inside the surface's edges.
         """
         area_of_self = BoundingBoxCollection.from_shapes(self.supporting_surface.area)
         area_of_self.transform_all_shapes_to_own_frame()
+        for box in area_of_self:
+            box.enlarge(
+                min_x=-edge_clearance,
+                min_y=-edge_clearance,
+                max_x=-edge_clearance,
+                max_y=-edge_clearance,
+            )
         event = area_of_self.event
 
         event_2d = event.marginal(SpatialVariables.xy)

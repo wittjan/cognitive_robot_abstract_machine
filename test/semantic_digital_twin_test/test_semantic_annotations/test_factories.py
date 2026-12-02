@@ -93,6 +93,10 @@ from semantic_digital_twin.specifications.semantic_annotations import (
 
 
 class TestFactories(unittest.TestCase):
+    """
+    Tests of building semantic annotations and sampling their supporting surfaces.
+    """
+
     def test_handle_factory(self):
         world = World.create_with_root_body("root")
         with world.modify_world():
@@ -780,7 +784,9 @@ class TestFactories(unittest.TestCase):
         with world.modify_world():
             table.calculate_supporting_surface()
 
-        surface_event: Event = table._2d_surface_sample_space_excluding_objects(0)
+        surface_event: Event = table._2d_surface_sample_space_excluding_objects(
+            object_bloat=0
+        )
 
         surface_P_milk = world.transform(
             milk.root.global_transform, table.supporting_surface
@@ -1543,3 +1549,69 @@ def test_elevator_without_a_movable_joint_cannot_drive():
 
     with pytest.raises(MissingMovableJointError):
         elevator.drive_to_floor(ground_floor)
+
+
+# %% sampling where an object stands on a surface
+
+
+def test_a_point_sampled_for_an_object_rests_its_bottom_on_the_surface():
+    """
+    An object whose origin lies at its bottom, as a carton's mesh often has it, is
+    sampled at the surface's own height, so that it stands on the surface.
+    """
+    world = World.create_with_root_body("root")
+    with world.modify_world():
+        table = Table.create_with_new_body_in_world(
+            name="table", world=world, scale=Scale(1.0, 1.0, 0.1)
+        )
+        carton = Milk.create_with_new_body_in_world(
+            name="carton",
+            world=world,
+            world_root_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(x=5.0),
+        )
+    carton.root.collision = ShapeCollection(
+        [
+            Box(
+                origin=HomogeneousTransformationMatrix.from_xyz_rpy(
+                    z=0.1, reference_frame=carton.root
+                ),
+                scale=Scale(0.03, 0.03, 0.2),
+            )
+        ],
+        reference_frame=carton.root,
+    )
+
+    points = table.sample_points_from_surface(body_to_sample_for=carton, amount=10)
+
+    surface_top = table.supporting_surface.area.max_point.z
+    assert np.allclose([point.z for point in points], surface_top)
+
+
+def test_a_point_sampled_for_an_object_keeps_the_object_on_the_surface():
+    """
+    A point sampled for an object lies at least half the object's width inside every
+    edge of the surface, so that no part of the object hangs over an edge.
+    """
+    world = World.create_with_root_body("root")
+    with world.modify_world():
+        table = Table.create_with_new_body_in_world(
+            name="table", world=world, scale=Scale(1.0, 1.0, 0.1)
+        )
+        carton = Milk.create_with_new_body_in_world(
+            name="carton",
+            world=world,
+            scale=Scale(0.2, 0.2, 0.2),
+            world_root_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(x=5.0),
+        )
+
+    points = table.sample_points_from_surface(body_to_sample_for=carton, amount=50)
+
+    half_width = carton.root.combined_mesh.extents[:2].max() / 2
+    surface_box = table.supporting_surface.area.as_bounding_box_collection_in_frame(
+        table.supporting_surface
+    ).bounding_box()
+    assert all(
+        surface_box.min_x + half_width <= point.x <= surface_box.max_x - half_width
+        and surface_box.min_y + half_width <= point.y <= surface_box.max_y - half_width
+        for point in points
+    )

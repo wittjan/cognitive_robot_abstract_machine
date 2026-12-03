@@ -32,7 +32,6 @@ from krrood.patterns.path_enumeration import PathEnumeration
 from peft import PeftModel
 from transformers import EarlyStoppingCallback, PreTrainedTokenizerBase, TensorType
 from transformers.trainer_utils import IntervalStrategy, SaveStrategy, SchedulerType
-from transformers.training_args import OptimizerNames
 from trl import SFTConfig, SFTTrainer
 from typing_extensions import Any, get_args, get_origin, get_type_hints
 
@@ -335,13 +334,15 @@ class PlanModelFineTuning:
                 per_device_train_batch_size=configuration.training_batch_size,
                 per_device_eval_batch_size=configuration.training_batch_size,
                 gradient_accumulation_steps=configuration.gradient_accumulation_steps,
-                num_train_epochs=configuration.maximum_epoch_count,
+                max_steps=configuration.maximum_step_count,
                 learning_rate=configuration.learning_rate,
                 lr_scheduler_type=SchedulerType.COSINE,
                 warmup_steps=configuration.warmup_share,
                 weight_decay=configuration.weight_decay,
                 neftune_noise_alpha=configuration.neftune_noise_alpha,
-                optim=OptimizerNames.ADAMW_TORCH,
+                optim=configuration.optimizer.value,
+                # Padding-free batches crash the backward pass of Qwen2.5 on ROCm.
+                padding_free=False,
                 eval_strategy=IntervalStrategy.STEPS,
                 eval_steps=configuration.evaluation_interval_steps,
                 save_strategy=SaveStrategy.STEPS,

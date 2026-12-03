@@ -86,12 +86,15 @@ Install it into an environment of its own, here `~/.envs/unsloth` (Unsloth, TRL,
 ```bash
 export PYTHONPATH=$PWD/krrood/krrood-core/src:$PWD/krrood/krrood-serialization/src:$PWD/cramspeech/src
 HIP_VISIBLE_DEVICES=0 ~/.envs/unsloth/bin/python -m cramspeech.plan_training.supervised_fine_tuning \
-    --dataset-directory data/gpsr_plan_dataset_2026-11-30 \
-    --run-directory ~/i/gpsr_planner_runs/plan_model_1
+    --dataset-directory data/gpsr_plan_dataset_2026-12-04 \
+    --run-directory ~/i/gpsr_planner_runs/qwen2.5_3b_1500
 ```
 
-- `--help` lists every setting with its default. `--record-limit 200` with a short
-  `--evaluation-interval-steps` makes a trial run of a few minutes.
+- `--help` lists every setting with its default. By default the run fine-tunes
+  Qwen2.5-3B-Instruct with LoRA rank 32, alpha 64 and dropout 0.05 on the first 1,500
+  records for at most `--maximum-step-count` 200 optimizer steps.
+- `--maximum-step-count 10` with a short `--evaluation-interval-steps` makes a trial run of
+  a few minutes.
 - The model learns only the plans: the system prompt, the map and the instruction are masked
   out of the loss. The text it trains on is the chat `PlanModel` prompts with, not the
   chat template of the tokenizer.

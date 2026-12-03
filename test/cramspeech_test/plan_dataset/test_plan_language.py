@@ -4,6 +4,8 @@ Writing plans as text and reading them back.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from cramspeech.plan_dataset.exceptions import MalformedPlanStatement, UnknownPlanStep
 from cramspeech.plan_dataset.plan_language import (
@@ -110,6 +112,30 @@ def test_step_with_quotes_round_trips() -> None:
     """
     step = PickUpStep(object_name='mug "special"')
     assert PlanStep.parse_call(line=step.render_call()) == step
+
+
+@pytest.mark.parametrize("first_code_point", range(0, sys.maxunicode + 1, 4096))
+def test_every_character_in_a_value_round_trips_through_plan_text(
+    first_code_point: int,
+) -> None:
+    """
+    A value holding any Unicode character, line separators included, reads back
+    unchanged from the text of a plan of two commands.
+    """
+    characters = "".join(
+        map(
+            chr,
+            range(first_code_point, min(first_code_point + 4096, sys.maxunicode + 1)),
+        )
+    )
+    plan = InstructionPlan(
+        commands=(
+            CommandPlan(steps=(SayStep(text=characters), SayStep(text=characters))),
+            CommandPlan(steps=(SayStep(text=characters),)),
+        )
+    )
+
+    assert InstructionPlan.from_python_text(text=plan.to_python_text()) == plan
 
 
 # %% phase 2 steps

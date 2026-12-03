@@ -1,6 +1,6 @@
 """
 The command templates of the official GPSR command generator. A template writes one part
-of a spoken command, the plan steps that carry it out and the goals they must reach, and
+of a spoken command and the plan steps that carry it out, and
 leaves a focus, such as a found person, that the follow-up part acts on.
 """
 
@@ -57,6 +57,7 @@ from cramspeech.plan_dataset.plan_language import (
     SayToken,
 )
 from cramspeech.plan_dataset.scene import (
+    DescriptorObjectWord,
     EntityNamer,
     RoomKind,
     SceneEntity,
@@ -67,19 +68,10 @@ from cramspeech.plan_dataset.scene import (
 from cramspeech.plan_dataset.state import (
     ClothingItem,
     Color,
-    DescriptorConnector,
-    DescriptorObjectWord,
     DescriptorPersonWord,
     EpisodeContext,
     GeneralPurposeServiceRobotState,
-    PersonGesture,
-    PersonPosture,
     PersonState,
-)
-from cramspeech.plan_dataset.verifier import (
-    GoalSpecification,
-    PlanVerifier,
-    VerificationFailureKind,
 )
 
 
@@ -278,6 +270,26 @@ class CommandKind(StrEnum):
     Close a piece of furniture that stands open.
     """
 
+    CARRY_OBJECT_FROM_ROOM_TO_ROOM = "carry_object_from_room_to_room"
+    """
+    Take an object from one room and carry it to another.
+    """
+
+    CARRY_SOMETHING_FROM_ROOM_TO_ROOM = "carry_something_from_room_to_room"
+    """
+    Take any object from one room and carry it to another.
+    """
+
+    ASK_PERSON_IN_ROOM = "ask_person_in_room"
+    """
+    Ask a person described by gesture or posture in a room a question.
+    """
+
+    REPEAT_WITH_OTHER_OBJECT = "second_task_refers_to_first"
+    """
+    Put an object on a piece of furniture, then do the same with another object.
+    """
+
 
 # %% balance
 Choice = TypeVar("Choice", bound=Hashable)
@@ -398,6 +410,16 @@ class Verb(Enum):
     Leading a person to a location.
     """
 
+    CARRY = ("carry", "bring")
+    """
+    Taking a held object along to a room.
+    """
+
+    ASK = ("ask",)
+    """
+    Putting a question to a person.
+    """
+
 
 class PersonReference(StrEnum):
     """
@@ -427,6 +449,22 @@ class PersonReference(StrEnum):
     ANYONE = "anyone"
     """
     As the only person at a location, such as *the person at the sofa*.
+    """
+
+
+class Article(StrEnum):
+    """
+    The articles a command says before a description of a person.
+    """
+
+    A = "a"
+    """
+    Before a person the operator has not singled out yet.
+    """
+
+    THE = "the"
+    """
+    Before a person the words single out.
     """
 
 
@@ -500,24 +538,6 @@ class Escort(StrEnum):
         return FollowStep(
             person_name=person_argument,
             destination=destination.identifier if destination else None,
-        )
-
-    def write_goal(
-        self, *, person: PersonState, destination: SceneEntity | None
-    ) -> GoalSpecification:
-        """
-        :param person: The escorted person.
-        :param destination: Where the escort ends, or none if it names no end.
-        :return: The person escorted, to the destination if there is one.
-        """
-        accepted_arguments = {PlanKeyword.PERSON: frozenset({person.name})}
-        if destination is not None:
-            accepted_arguments[PlanKeyword.DESTINATION] = frozenset(
-                {destination.identifier}
-            )
-        return GoalSpecification(
-            action=GuideStep if self is Escort.GUIDE_TO else FollowStep,
-            accepted_arguments=accepted_arguments,
         )
 
 
@@ -693,9 +713,10 @@ class CommandPart:
     The steps that carry the part out.
     """
 
-    goals: tuple[GoalSpecification, ...] = ()
+    next_command_steps: tuple[PlanStep, ...] = ()
     """
-    What the steps must achieve.
+    The steps of a second command the part asks for by referring back to the first,
+    such as *do the same with a bowl*, or none.
     """
 
     referenced_entity_identifiers: frozenset[str] = frozenset()
@@ -720,14 +741,9 @@ class WrittenCommand:
     What the operator says.
     """
 
-    plan: CommandPlan
+    plans: tuple[CommandPlan, ...]
     """
-    The steps that carry the command out.
-    """
-
-    goals: tuple[GoalSpecification, ...]
-    """
-    What the plan must achieve.
+    The steps that carry the command out, and those of a command it refers back to.
     """
 
     referenced_entity_identifiers: frozenset[str]
@@ -738,23 +754,6 @@ class WrittenCommand:
     kinds: tuple[CommandKind, ...]
     """
     The templates that wrote the command, in spoken order.
-    """
-
-
-@dataclass(frozen=True, kw_only=True)
-class PersonDescription:
-    """
-    The words for people who share a gesture, posture or clothing.
-    """
-
-    singular: str
-    """
-    The words for one such person, such as *waving person*.
-    """
-
-    plural: str
-    """
-    The words for several, such as *waving persons*.
     """
 
 
@@ -822,52 +821,6 @@ class CommandWriter:
 
     @classproperty
     @memoize
-    def gesture_descriptions(cls) -> dict[PersonGesture, PersonDescription]:
-        """
-        The words of the official command generator for the people of each gesture.
-        """
-        return {
-            PersonGesture.WAVING: PersonDescription(
-                singular="waving person", plural="waving persons"
-            ),
-            PersonGesture.RAISING_LEFT_ARM: PersonDescription(
-                singular="person raising their left arm",
-                plural="persons raising their left arm",
-            ),
-            PersonGesture.RAISING_RIGHT_ARM: PersonDescription(
-                singular="person raising their right arm",
-                plural="persons raising their right arm",
-            ),
-            PersonGesture.POINTING_LEFT: PersonDescription(
-                singular="person pointing to the left",
-                plural="persons pointing to the left",
-            ),
-            PersonGesture.POINTING_RIGHT: PersonDescription(
-                singular="person pointing to the right",
-                plural="persons pointing to the right",
-            ),
-        }
-
-    @classproperty
-    @memoize
-    def posture_descriptions(cls) -> dict[PersonPosture, PersonDescription]:
-        """
-        The words of the official command generator for the people of each posture.
-        """
-        return {
-            PersonPosture.SITTING: PersonDescription(
-                singular="sitting person", plural="sitting persons"
-            ),
-            PersonPosture.STANDING: PersonDescription(
-                singular="standing person", plural="standing persons"
-            ),
-            PersonPosture.LAYING: PersonDescription(
-                singular="lying person", plural="lying persons"
-            ),
-        }
-
-    @classproperty
-    @memoize
     def spoken_category_labels(cls) -> frozenset[str]:
         """
         The ontology categories a person names objects by and whose members a listener
@@ -895,6 +848,19 @@ class CommandWriter:
             "your teams affiliation": SayToken.TEAM_AFFILIATION,
             "the day of the week": SayToken.WEEKDAY,
             "the day of the month": SayToken.DAY_OF_MONTH,
+        }
+
+    @classproperty
+    @memoize
+    def questions(cls) -> dict[str, str]:
+        """
+        The questions an operator asks the robot to put to a person, as spoken, with
+        what the robot says.
+        """
+        return {
+            "what their favorite drink is": "What is your favorite drink?",
+            "what their favorite food is": "What is your favorite food?",
+            "where they come from": "Where do you come from?",
         }
 
     def choose(self, *, options: Sequence[Option]) -> Option | None:
@@ -991,12 +957,12 @@ class CommandWriter:
         """
         return (*self.spoken_rooms, *self.spoken_furniture)
 
-    @cached_property
+    @property
     def location_rooms(self) -> dict[str, str]:
         """
         The identifier of the room of every location, keyed by the location.
         """
-        return PlanVerifier.location_rooms(scene=self.context.scene)
+        return self.context.scene.location_rooms
 
     def is_closed(self, *, location: str) -> bool:
         """
@@ -1117,10 +1083,19 @@ class CommandWriter:
         :param location: Where the robot looks.
         :return: The people the robot finds there for the words.
         """
-        return PlanVerifier.match_people_at_robot(
-            descriptor=descriptor,
-            scene=self.context.scene,
-            state=replace(self.context.truth_state, robot_location=location),
+        return tuple(
+            person
+            for person in self.people_at(location=location)
+            if person.matches_descriptor(descriptor=descriptor)
+        )
+
+    def people_at(self, *, location: str) -> tuple[PersonState, ...]:
+        """
+        :param location: Where the robot looks.
+        :return: The people the robot sees there.
+        """
+        return replace(self.context.truth_state, robot_location=location).people_seen(
+            scene=self.context.scene
         )
 
     def describe_person(
@@ -1138,16 +1113,17 @@ class CommandWriter:
         if reference is PersonReference.CLOTHING:
             if person.clothing_color is None or person.clothing_item is None:
                 return ()
-            clothing = f"{person.clothing_color} {person.clothing_item}"
             return (
-                f"person wearing {self.write_indefinite_noun_phrase(label=clothing)}",
+                PersonState.describe_clothing(
+                    color=person.clothing_color, item=person.clothing_item
+                ).singular,
             )
-        descriptions = [self.gesture_descriptions.get(person.gesture)]
+        descriptions = [PersonState.gesture_descriptions.get(person.gesture)]
         if (
             reference is PersonReference.GESTURE_OR_POSTURE
             and person.posture is not None
         ):
-            descriptions.append(self.posture_descriptions[person.posture])
+            descriptions.append(PersonState.posture_descriptions[person.posture])
         return tuple(
             description.singular
             for description in descriptions
@@ -1181,12 +1157,7 @@ class CommandWriter:
             and (person.location_after_meeting is not None) == walking
             for argument in self.describe_person(person=person, reference=reference)
             if (
-                PlanVerifier.people_at_robot(
-                    scene=self.context.scene,
-                    state=replace(
-                        self.context.truth_state, robot_location=location.identifier
-                    ),
-                )
+                self.people_at(location=location.identifier)
                 if reference is PersonReference.ANYONE
                 else self.match_people(
                     descriptor=argument, location=location.identifier
@@ -1205,14 +1176,17 @@ class CommandWriter:
         :param state: What is true while it looks.
         :return: The objects the robot finds there for the words.
         """
-        matches = PlanVerifier.match_objects_at_robot(
-            query=phrase,
-            scene=self.context.scene,
-            state=replace(state, robot_location=location),
-        )
-        if isinstance(matches, VerificationFailureKind):
+        if location in self.context.scene.openable_place_identifiers and (
+            location not in state.open_containers
+        ):
             return ()
-        return matches
+        return tuple(
+            scene_object
+            for scene_object in replace(state, robot_location=location).objects_seen(
+                scene=self.context.scene
+            )
+            if scene_object.matches_words(words=phrase)
+        )
 
     def opened_truth(self, *, location: str) -> GeneralPurposeServiceRobotState:
         """
@@ -1253,6 +1227,22 @@ class CommandWriter:
                 )
         return sorted(words)
 
+    def match_objects_off_the_floor(
+        self, *, phrase: str, location: str, state: GeneralPurposeServiceRobotState
+    ) -> tuple[SceneObject, ...]:
+        """
+        :param phrase: The words for an object.
+        :param location: Where the robot looks.
+        :param state: What is true while it looks.
+        :return: The objects the robot sees there for the words, or none if one of them
+            lies on a floor, since no command takes an object off the floor.
+        """
+        matches = self.match_objects(phrase=phrase, location=location, state=state)
+        floors = {floor.identifier for floor in self.context.scene.floors}
+        if any(state.object_locations[match.identifier] in floors for match in matches):
+            return ()
+        return matches
+
     def choose_object_to_find(self, *, location: str) -> ObjectMention | None:
         """
         :param location: Where the robot searches.
@@ -1260,18 +1250,14 @@ class CommandWriter:
             objects a search may find for them, or none if it sees no such object.
         """
         truth_state = self.context.truth_state
-        floors = {floor.identifier for floor in self.context.scene.floors}
         mentions = []
         for phrase in self.object_words(
             location=location, state=truth_state, with_label=True, with_category=True
         ):
-            matches = self.match_objects(
+            matches = self.match_objects_off_the_floor(
                 phrase=phrase, location=location, state=truth_state
             )
-            if any(
-                truth_state.object_locations[match.identifier] in floors
-                for match in matches
-            ):
+            if not matches:
                 continue
             mentions.append(
                 ObjectMention(
@@ -1282,50 +1268,62 @@ class CommandWriter:
             )
         return self.choose(options=mentions)
 
-    def write_fetch(self, *, place: ScenePlace, phrase: str) -> FetchedObject | None:
+    def write_fetch(
+        self, *, location: SceneEntity, phrase: str
+    ) -> FetchedObject | None:
         """
-        :param place: The furniture the operator names.
+        :param location: The room or furniture the operator names.
         :param phrase: The words for the object the operator wants.
-        :return: The steps that take such an object, by identifier if the map shows it
-            there first, else by searching for the words, or none if the map's first
-            such object is not truly there or there is none.
+        :return: The steps that take such an object, by identifier if the map lists one
+            there, the first listed, else by searching for the words, or none if the
+            map's first such object is not truly where the map lists it or there is
+            none.
         """
-        matches = self.match_objects(
+        truth_state = self.context.truth_state
+        matches = self.match_objects_off_the_floor(
             phrase=phrase,
-            location=place.identifier,
-            state=self.opened_truth(location=place.identifier),
+            location=location.identifier,
+            state=self.opened_truth(location=location.identifier),
         )
         if not matches:
             return None
         object_identifiers = frozenset(match.identifier for match in matches)
-        map_state = self.context.map_state
         listed = [
             scene_object
-            for scene_object in self.context.visible_objects
-            if map_state.object_locations[scene_object.identifier] == place.identifier
-            and PlanVerifier.matches_object_query(
-                scene_object=scene_object, query=phrase, state=map_state
+            for scene_object in self.context.listed_objects
+            if location.identifier
+            in (
+                place := self.context.map_state.object_locations[
+                    scene_object.identifier
+                ],
+                self.location_rooms[place],
             )
+            and scene_object.matches_words(words=phrase)
         ]
-        navigate = NavigateToLocationStep(location_name=place.identifier)
         if listed:
             first = listed[0].identifier
-            if first not in object_identifiers:
+            place = self.context.map_state.object_locations[first]
+            if first not in object_identifiers or (
+                truth_state.object_locations[first] != place
+            ):
                 return None
             return FetchedObject(
                 phrase=phrase,
-                steps=(navigate, PickUpStep(object_name=first)),
+                steps=(
+                    NavigateToLocationStep(location_name=place),
+                    PickUpStep(object_name=first),
+                ),
                 mention=ObjectMention(
                     argument=first,
                     object_identifiers=object_identifiers,
-                    location=place.identifier,
+                    location=place,
                 ),
             )
-        access = self.access_container(location=place.identifier)
+        access = self.access_container(location=location.identifier)
         return FetchedObject(
             phrase=phrase,
             steps=(
-                navigate,
+                NavigateToLocationStep(location_name=location.identifier),
                 *access.opening,
                 FindObjectStep(object_name=phrase),
                 PickUpStep(object_name=phrase),
@@ -1334,9 +1332,31 @@ class CommandWriter:
             mention=ObjectMention(
                 argument=phrase,
                 object_identifiers=object_identifiers,
-                location=place.identifier,
+                location=location.identifier,
             ),
         )
+
+    def fetch_options(
+        self, *, locations: Sequence[SceneEntity], with_label: bool, with_category: bool
+    ) -> list[FetchedObject]:
+        """
+        :param locations: The rooms or furniture the operator may name.
+        :param with_label: Whether an object may be named by its label.
+        :param with_category: Whether an object may be named by its category.
+        :return: Every way to take an object the operator names at one of the
+            locations.
+        """
+        return [
+            fetch
+            for location in locations
+            for phrase in self.object_words(
+                location=location.identifier,
+                state=self.opened_truth(location=location.identifier),
+                with_label=with_label,
+                with_category=with_category,
+            )
+            if (fetch := self.write_fetch(location=location, phrase=phrase)) is not None
+        ]
 
     def choose_fetch(
         self, *, with_label: bool, with_category: bool
@@ -1348,17 +1368,11 @@ class CommandWriter:
             or none if no object can be taken.
         """
         return self.choose(
-            options=[
-                fetch
-                for place in self.spoken_furniture
-                for phrase in self.object_words(
-                    location=place.identifier,
-                    state=self.opened_truth(location=place.identifier),
-                    with_label=with_label,
-                    with_category=with_category,
-                )
-                if (fetch := self.write_fetch(place=place, phrase=phrase)) is not None
-            ]
+            options=self.fetch_options(
+                locations=self.spoken_furniture,
+                with_label=with_label,
+                with_category=with_category,
+            )
         )
 
 
@@ -1398,19 +1412,6 @@ class CommandTemplate(Generic[NeededFocus, LeftFocus], SubClassSafeGeneric, ABC)
         :param focus: What the part acts on.
         :return: The part, or none if the map offers nothing it can name.
         """
-
-    @staticmethod
-    def say_goal(*, text: SayToken, listener: str) -> GoalSpecification:
-        """
-        :param text: What the robot must say.
-        :param listener: The name of the person it must say it to.
-        :return: The goal of saying it to them.
-        """
-        return GoalSpecification(
-            action=SayStep,
-            accepted_arguments={PlanKeyword.TEXT: frozenset({text})},
-            person_beside_robot=listener,
-        )
 
     @staticmethod
     def report_steps() -> tuple[PlanStep, ...]:
@@ -1494,14 +1495,6 @@ class ChangeContainerTemplate(CommandTemplate[NoFocus, NoFocus]):
             utterance=f"{step.action_name} the "
             f"{writer.location_phrases[place.identifier]}",
             steps=(NavigateToLocationStep(location_name=place.identifier), step),
-            goals=(
-                GoalSpecification(
-                    action=type(step),
-                    accepted_arguments={
-                        PlanKeyword.LOCATION: frozenset({place.identifier})
-                    },
-                ),
-            ),
             referenced_entity_identifiers=frozenset({place.identifier}),
             focus=NoFocus(),
         )
@@ -1552,8 +1545,8 @@ class BringMeObjectFromPlacementTemplate(CommandTemplate[NoFocus, NoFocus]):
                 *fetch.steps,
                 *DeliverObjectToMeTemplate.deliver_steps(mention=fetch.mention),
             ),
-            goals=(DeliverObjectToMeTemplate.deliver_goal(mention=fetch.mention),),
-            referenced_entity_identifiers=fetch.mention.identifiers,
+            referenced_entity_identifiers=fetch.mention.identifiers
+            | {PersonName.OPERATOR},
             focus=NoFocus(),
         )
 
@@ -1671,15 +1664,6 @@ class PlaceObjectTemplate(CommandTemplate[HeldObjectFocus, NoFocus]):
                     object_name=focus.mention.argument, location_name=place.identifier
                 ),
             ),
-            goals=(
-                GoalSpecification(
-                    action=PlaceStep,
-                    accepted_arguments={
-                        PlanKeyword.OBJECT: focus.mention.object_identifiers,
-                        PlanKeyword.LOCATION: frozenset({place.identifier}),
-                    },
-                ),
-            ),
             referenced_entity_identifiers=frozenset({place.identifier}),
             focus=NoFocus(),
         )
@@ -1702,20 +1686,6 @@ class DeliverObjectToMeTemplate(CommandTemplate[HeldObjectFocus, NoFocus]):
             GiveStep(object_name=mention.argument, person_name=PersonName.OPERATOR),
         )
 
-    @staticmethod
-    def deliver_goal(*, mention: ObjectMention) -> GoalSpecification:
-        """
-        :param mention: The held object.
-        :return: The object in the operator's hands.
-        """
-        return GoalSpecification(
-            action=GiveStep,
-            accepted_arguments={
-                PlanKeyword.OBJECT: mention.object_identifiers,
-                PlanKeyword.PERSON: frozenset({PersonName.OPERATOR}),
-            },
-        )
-
     def write_part(
         self, *, writer: CommandWriter, focus: HeldObjectFocus
     ) -> CommandPart | None:
@@ -1723,7 +1693,7 @@ class DeliverObjectToMeTemplate(CommandTemplate[HeldObjectFocus, NoFocus]):
             kind=self.kind,
             utterance=f"{writer.say_verb(verb=Verb.DELIVER)} it to me",
             steps=self.deliver_steps(mention=focus.mention),
-            goals=(self.deliver_goal(mention=focus.mention),),
+            referenced_entity_identifiers=frozenset({PersonName.OPERATOR}),
             focus=NoFocus(),
         )
 
@@ -1752,21 +1722,12 @@ class DeliverObjectToPersonInRoomTemplate(CommandTemplate[HeldObjectFocus, NoFoc
         return CommandPart(
             kind=self.kind,
             utterance=f"{writer.say_verb(verb=Verb.DELIVER)} it to "
-            f"{mention.speak(article=DescriptorConnector.THE)} "
+            f"{mention.speak(article=Article.THE)} "
             f"{writer.describe_whereabouts(location=mention.location)}",
             steps=(
                 *mention.find_steps(),
                 GiveStep(
                     object_name=focus.mention.argument, person_name=mention.argument
-                ),
-            ),
-            goals=(
-                GoalSpecification(
-                    action=GiveStep,
-                    accepted_arguments={
-                        PlanKeyword.OBJECT: focus.mention.object_identifiers,
-                        PlanKeyword.PERSON: frozenset({mention.person.name}),
-                    },
                 ),
             ),
             referenced_entity_identifiers=mention.identifiers,
@@ -1817,17 +1778,7 @@ class CountObjectsOnPlacementTemplate(CommandTemplate[NoFocus, NoFocus]):
                 *access.closing,
                 *self.report_steps(),
             ),
-            goals=(
-                GoalSpecification(
-                    action=CountObjectsStep,
-                    accepted_arguments={
-                        PlanKeyword.OBJECT: frozenset({plural_category})
-                    },
-                    robot_location=place,
-                ),
-                self.say_goal(text=SayToken.RESULT, listener=PersonName.OPERATOR),
-            ),
-            referenced_entity_identifiers=frozenset({place}),
+            referenced_entity_identifiers=frozenset({place, PersonName.OPERATOR}),
             focus=NoFocus(),
         )
 
@@ -1885,26 +1836,159 @@ class TellObjectPropertyOnPlacementTemplate(CommandTemplate[NoFocus, NoFocus]):
                 *access.closing,
                 *self.report_steps(),
             ),
-            goals=(
-                GoalSpecification(
-                    action=FindObjectStep,
-                    accepted_arguments={
-                        PlanKeyword.OBJECT: frozenset(
-                            match.identifier
-                            for match in writer.match_objects(
-                                phrase=phrase,
-                                location=place,
-                                state=writer.opened_truth(location=place),
-                            )
-                        ),
-                        PlanKeyword.SUPERLATIVE: frozenset({superlative}),
-                    },
-                    robot_location=place,
-                ),
-                self.say_goal(text=SayToken.RESULT, listener=PersonName.OPERATOR),
+            referenced_entity_identifiers=frozenset(
+                {
+                    place,
+                    PersonName.OPERATOR,
+                    *(
+                        match.identifier
+                        for match in writer.match_objects(
+                            phrase=phrase,
+                            location=place,
+                            state=writer.opened_truth(location=place),
+                        )
+                    ),
+                }
             ),
-            referenced_entity_identifiers=frozenset({place}),
             focus=NoFocus(),
+        )
+
+
+@dataclass(kw_only=True)
+class CarryObjectFromRoomTemplate(CommandTemplate[NoFocus, NoFocus]):
+    """
+    Take an object from one room and carry it to another.
+    """
+
+    any_object: bool
+    """
+    Whether the operator asks for anything rather than naming the object.
+    """
+
+    def write_part(
+        self, *, writer: CommandWriter, focus: NoFocus
+    ) -> CommandPart | None:
+        fetch = writer.choose(
+            options=[
+                fetch
+                for room in writer.spoken_rooms
+                for fetch in (
+                    [
+                        writer.write_fetch(
+                            location=room, phrase=DescriptorObjectWord.SOMETHING
+                        )
+                    ]
+                    if self.any_object
+                    else writer.fetch_options(
+                        locations=(room,), with_label=True, with_category=False
+                    )
+                )
+                if fetch is not None
+            ]
+        )
+        if fetch is None:
+            return None
+        source = writer.location_rooms[fetch.mention.location]
+        destination = writer.choose(
+            options=[room for room in writer.spoken_rooms if room.identifier != source]
+        )
+        if destination is None:
+            return None
+        thing = (
+            fetch.phrase
+            if self.any_object
+            else writer.write_indefinite_noun_phrase(label=fetch.phrase)
+        )
+        return CommandPart(
+            kind=self.kind,
+            utterance=f"{writer.say_verb(verb=Verb.TAKE)} {thing} from the "
+            f"{writer.location_phrases[source]} and "
+            f"{writer.say_verb(verb=Verb.CARRY)} it to the "
+            f"{writer.location_phrases[destination.identifier]}",
+            steps=(
+                *fetch.steps,
+                NavigateToLocationStep(location_name=destination.identifier),
+            ),
+            referenced_entity_identifiers=fetch.mention.identifiers
+            | {source, destination.identifier},
+            focus=NoFocus(),
+        )
+
+
+@dataclass(kw_only=True)
+class RepeatWithOtherObjectTemplate(CommandTemplate[NoFocus, NoFocus]):
+    """
+    Take an object from a piece of furniture and put it on another, then do the same
+    with an object from a third piece of furniture.
+    """
+
+    def write_part(
+        self, *, writer: CommandWriter, focus: NoFocus
+    ) -> CommandPart | None:
+        first = writer.choose_fetch(with_label=True, with_category=True)
+        if first is None:
+            return None
+        destination = writer.choose(
+            options=[
+                place
+                for place in writer.placement_furniture
+                if place.identifier != first.mention.location
+            ]
+        )
+        if destination is None:
+            return None
+        second = writer.choose(
+            options=[
+                fetch
+                for fetch in writer.fetch_options(
+                    locations=writer.spoken_furniture,
+                    with_label=True,
+                    with_category=True,
+                )
+                if fetch.mention.location
+                not in (first.mention.location, destination.identifier)
+                and fetch.mention.object_identifiers.isdisjoint(
+                    first.mention.object_identifiers
+                )
+            ]
+        )
+        if second is None:
+            return None
+        return CommandPart(
+            kind=self.kind,
+            utterance=f"{writer.say_verb(verb=Verb.TAKE)} "
+            f"{writer.write_indefinite_noun_phrase(label=first.phrase)} from the "
+            f"{writer.location_phrases[first.mention.location]} and "
+            f"{writer.say_verb(verb=Verb.PLACE)} it "
+            f"{writer.describe_surface(place=destination.identifier)}, then do the same "
+            f"with {writer.write_indefinite_noun_phrase(label=second.phrase)} from the "
+            f"{writer.location_phrases[second.mention.location]}",
+            steps=self.deliver_steps(fetch=first, destination=destination),
+            next_command_steps=self.deliver_steps(
+                fetch=second, destination=destination
+            ),
+            referenced_entity_identifiers=first.mention.identifiers
+            | second.mention.identifiers
+            | {destination.identifier},
+            focus=NoFocus(),
+        )
+
+    @staticmethod
+    def deliver_steps(
+        *, fetch: FetchedObject, destination: ScenePlace
+    ) -> tuple[PlanStep, ...]:
+        """
+        :param fetch: How to take an object.
+        :param destination: The furniture it goes on.
+        :return: Taking the object and putting it on the furniture.
+        """
+        return (
+            *fetch.steps,
+            NavigateToLocationStep(location_name=destination.identifier),
+            PlaceStep(
+                object_name=fetch.mention.argument,
+                location_name=destination.identifier,
+            ),
         )
 
 
@@ -1925,7 +2009,7 @@ class FindPersonInRoomTemplate(CommandTemplate[NoFocus, PersonFocus]):
     How the command names the person.
     """
 
-    article: DescriptorConnector
+    article: Article
     """
     The article before a description of the person.
     """
@@ -1952,10 +2036,6 @@ class FindPersonInRoomTemplate(CommandTemplate[NoFocus, PersonFocus]):
             f"{mention.speak(article=self.article)} "
             f"{writer.describe_whereabouts(location=mention.location)} and",
             steps=(*mention.find_steps(), *greeting),
-            goals=tuple(
-                self.say_goal(text=SayToken.GREETING, listener=mention.person.name)
-                for _ in greeting
-            ),
             referenced_entity_identifiers=mention.identifiers,
             focus=PersonFocus(mention=mention),
         )
@@ -1995,7 +2075,7 @@ class FindPersonTemplate(CommandTemplate[LocationFocus, PersonFocus]):
         return CommandPart(
             kind=self.kind,
             utterance=f"{writer.say_verb(verb=self.verb)} "
-            f"{mention.speak(article=DescriptorConnector.THE)} and",
+            f"{mention.speak(article=Article.THE)} and",
             steps=(FindPersonStep(person_descriptor=mention.argument),),
             referenced_entity_identifiers=frozenset({mention.person.name}),
             focus=PersonFocus(mention=mention),
@@ -2016,11 +2096,6 @@ class TellFactTemplate(CommandTemplate[PersonFocus, NoFocus]):
             kind=self.kind,
             utterance=f"{writer.say_verb(verb=Verb.TALK)} {fact}",
             steps=(SayStep(text=writer.facts[fact]),),
-            goals=(
-                self.say_goal(
-                    text=writer.facts[fact], listener=focus.mention.person.name
-                ),
-            ),
             focus=NoFocus(),
         )
 
@@ -2045,12 +2120,38 @@ class TalkToGesturingPersonInRoomTemplate(CommandTemplate[NoFocus, NoFocus]):
         return CommandPart(
             kind=self.kind,
             utterance=f"{writer.say_verb(verb=Verb.TALK)} {fact} to "
-            f"{mention.speak(article=DescriptorConnector.THE)} "
+            f"{mention.speak(article=Article.THE)} "
             f"{writer.describe_whereabouts(location=mention.location)}",
             steps=(*mention.find_steps(), SayStep(text=writer.facts[fact])),
-            goals=(
-                self.say_goal(text=writer.facts[fact], listener=mention.person.name),
-            ),
+            referenced_entity_identifiers=mention.identifiers,
+            focus=NoFocus(),
+        )
+
+
+@dataclass(kw_only=True)
+class AskPersonInRoomTemplate(CommandTemplate[NoFocus, NoFocus]):
+    """
+    Ask a person described by gesture or posture in a room a question.
+    """
+
+    def write_part(
+        self, *, writer: CommandWriter, focus: NoFocus
+    ) -> CommandPart | None:
+        mention = writer.choose(
+            options=writer.mention_guests(
+                locations=writer.spoken_rooms,
+                reference=PersonReference.GESTURE_OR_POSTURE,
+            )
+        )
+        if mention is None:
+            return None
+        question = writer.random_number_generator.choice(sorted(writer.questions))
+        return CommandPart(
+            kind=self.kind,
+            utterance=f"{writer.say_verb(verb=Verb.ASK)} "
+            f"{mention.speak(article=Article.THE)} "
+            f"{writer.describe_whereabouts(location=mention.location)} {question}",
+            steps=(*mention.find_steps(), SayStep(text=writer.questions[question])),
             referenced_entity_identifiers=mention.identifiers,
             focus=NoFocus(),
         )
@@ -2086,11 +2187,6 @@ class EscortPersonTemplate(CommandTemplate[PersonFocus, NoFocus]):
             steps=(
                 self.escort.write_step(
                     person_argument=focus.mention.argument, destination=destination
-                ),
-            ),
-            goals=(
-                self.escort.write_goal(
-                    person=focus.mention.person, destination=destination
                 ),
             ),
             referenced_entity_identifiers=writer.destination_identifiers(
@@ -2150,7 +2246,7 @@ class EscortFromLocationTemplate(CommandTemplate[NoFocus, NoFocus]):
             )
             if destination is None:
                 return None
-        person = mention.speak(article=DescriptorConnector.THE)
+        person = mention.speak(article=Article.THE)
         origin = (
             f"from the {writer.location_phrases[mention.location]}"
             if destination
@@ -2165,9 +2261,6 @@ class EscortFromLocationTemplate(CommandTemplate[NoFocus, NoFocus]):
                 self.escort.write_step(
                     person_argument=mention.argument, destination=destination
                 ),
-            ),
-            goals=(
-                self.escort.write_goal(person=mention.person, destination=destination),
             ),
             referenced_entity_identifiers=mention.identifiers
             | writer.destination_identifiers(destination=destination),
@@ -2208,16 +2301,6 @@ class MeetPersonThenFindInRoomTemplate(CommandTemplate[NoFocus, NoFocus]):
                 NavigateToLocationStep(location_name=room),
                 FindPersonStep(person_descriptor=mention.argument),
             ),
-            goals=tuple(
-                GoalSpecification(
-                    action=FindPersonStep,
-                    accepted_arguments={
-                        PlanKeyword.PERSON: frozenset({mention.person.name})
-                    },
-                    robot_location=where,
-                )
-                for where in (mention.location, room)
-            ),
             referenced_entity_identifiers=mention.identifiers | {room},
             focus=NoFocus(),
         )
@@ -2244,21 +2327,20 @@ class CountPeopleInRoomTemplate(CommandTemplate[NoFocus, NoFocus]):
         room_phrase = writer.location_phrases[room.identifier]
         random_number_generator = writer.random_number_generator
         if self.by_clothing:
-            clothes = (
-                f"{random_number_generator.choice(list(Color))} "
-                f"{ensure_plural(random_number_generator.choice(list(ClothingItem)))}"
-            )
-            descriptor = f"people wearing {clothes}"
+            color = random_number_generator.choice(list(Color))
+            item = random_number_generator.choice(list(ClothingItem))
+            descriptor = PersonState.describe_clothing(color=color, item=item).plural
             utterance = (
-                f"tell me how many people in the {room_phrase} are wearing {clothes}"
+                f"tell me how many people in the {room_phrase} are wearing "
+                f"{color} {ensure_plural(item)}"
             )
         else:
             descriptor = random_number_generator.choice(
                 [
                     description.plural
                     for description in (
-                        *writer.gesture_descriptions.values(),
-                        *writer.posture_descriptions.values(),
+                        *PersonState.gesture_descriptions.values(),
+                        *PersonState.posture_descriptions.values(),
                     )
                 ]
             )
@@ -2271,15 +2353,9 @@ class CountPeopleInRoomTemplate(CommandTemplate[NoFocus, NoFocus]):
                 CountPeopleStep(person_descriptor=descriptor),
                 *self.report_steps(),
             ),
-            goals=(
-                GoalSpecification(
-                    action=CountPeopleStep,
-                    accepted_arguments={PlanKeyword.PERSON: frozenset({descriptor})},
-                    robot_location=room.identifier,
-                ),
-                self.say_goal(text=SayToken.RESULT, listener=PersonName.OPERATOR),
+            referenced_entity_identifiers=frozenset(
+                {room.identifier, PersonName.OPERATOR}
             ),
-            referenced_entity_identifiers=frozenset({room.identifier}),
             focus=NoFocus(),
         )
 
@@ -2335,8 +2411,7 @@ class TellPersonInformationTemplate(CommandTemplate[NoFocus, NoFocus]):
                 f"{whereabouts}"
             )
             telling = self.report_steps()
-            listener_name: str = PersonName.OPERATOR
-            listener_identifiers: frozenset[str] = frozenset()
+            listener_identifiers = frozenset({PersonName.OPERATOR})
         else:
             utterance = (
                 f"{writer.say_verb(verb=Verb.TELL)} the {feature} of the person "
@@ -2344,7 +2419,6 @@ class TellPersonInformationTemplate(CommandTemplate[NoFocus, NoFocus]):
                 f"{writer.describe_whereabouts(location=listener.location)}"
             )
             telling = (*listener.find_steps(), SayStep(text=SayToken.RESULT))
-            listener_name = listener.person.name
             listener_identifiers = listener.identifiers
         return CommandPart(
             kind=self.kind,
@@ -2353,16 +2427,6 @@ class TellPersonInformationTemplate(CommandTemplate[NoFocus, NoFocus]):
                 *mention.find_steps(),
                 FindOutStep(person_name=mention.argument, feature=feature),
                 *telling,
-            ),
-            goals=(
-                GoalSpecification(
-                    action=FindOutStep,
-                    accepted_arguments={
-                        PlanKeyword.PERSON: frozenset({mention.person.name}),
-                        PlanKeyword.FEATURE: frozenset({feature}),
-                    },
-                ),
-                self.say_goal(text=SayToken.RESULT, listener=listener_name),
             ),
             referenced_entity_identifiers=mention.identifiers | listener_identifiers,
             focus=NoFocus(),
@@ -2390,7 +2454,7 @@ class CommandTemplateRegistry:
                 kind=CommandKind.FIND_PERSON_IN_ROOM,
                 verb=Verb.FIND,
                 reference=PersonReference.GESTURE_OR_POSTURE,
-                article=DescriptorConnector.A,
+                article=Article.A,
                 greets=False,
             ),
             FindObjectInRoomTemplate(kind=CommandKind.FIND_OBJECT_IN_ROOM),
@@ -2398,7 +2462,7 @@ class CommandTemplateRegistry:
                 kind=CommandKind.MEET_PERSON_IN_ROOM,
                 verb=Verb.MEET,
                 reference=PersonReference.NAME,
-                article=DescriptorConnector.THE,
+                article=Article.THE,
                 greets=False,
             ),
             CountObjectsOnPlacementTemplate(
@@ -2447,14 +2511,14 @@ class CommandTemplateRegistry:
                 kind=CommandKind.GREET_PERSON_BY_CLOTHING_IN_ROOM,
                 verb=Verb.GREET,
                 reference=PersonReference.CLOTHING,
-                article=DescriptorConnector.THE,
+                article=Article.THE,
                 greets=True,
             ),
             FindPersonInRoomTemplate(
                 kind=CommandKind.GREET_NAMED_PERSON_IN_ROOM,
                 verb=Verb.GREET,
                 reference=PersonReference.NAME,
-                article=DescriptorConnector.THE,
+                article=Article.THE,
                 greets=True,
             ),
             MeetPersonThenFindInRoomTemplate(
@@ -2508,6 +2572,14 @@ class CommandTemplateRegistry:
             TakeObjectTemplate(kind=CommandKind.TAKE_OBJECT),
             ChangeContainerTemplate(kind=CommandKind.OPEN_LOCATION, opens=True),
             ChangeContainerTemplate(kind=CommandKind.CLOSE_LOCATION, opens=False),
+            CarryObjectFromRoomTemplate(
+                kind=CommandKind.CARRY_OBJECT_FROM_ROOM_TO_ROOM, any_object=False
+            ),
+            CarryObjectFromRoomTemplate(
+                kind=CommandKind.CARRY_SOMETHING_FROM_ROOM_TO_ROOM, any_object=True
+            ),
+            AskPersonInRoomTemplate(kind=CommandKind.ASK_PERSON_IN_ROOM),
+            RepeatWithOtherObjectTemplate(kind=CommandKind.REPEAT_WITH_OTHER_OBJECT),
         )
         return {template.kind: template for template in templates}
 

@@ -11,6 +11,10 @@ from functools import cached_property
 from random import Random
 import string
 
+from krrood.entity_query_language.verbalization.morphology import (
+    ensure_plural,
+    indefinite_article,
+)
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
 from typing_extensions import TYPE_CHECKING, Callable
@@ -231,218 +235,31 @@ class GuestName(StrEnum):
 
 class DescriptorPersonWord(StrEnum):
     """
-    Generic person nouns recognized inside spoken person descriptors.
+    The words that name any person.
     """
 
     PERSON = "person"
     """
-    Singular person noun.
-    """
-
-    PERSONS = "persons"
-    """
-    Plural persons noun used by official templates.
-    """
-
-    PEOPLE = "people"
-    """
-    Plural people noun.
-    """
-
-    SOMEONE = "someone"
-    """
-    Indefinite person pronoun.
-    """
-
-    ANYONE = "anyone"
-    """
-    Unrestricted person pronoun.
-    """
-
-
-class DescriptorObjectWord(StrEnum):
-    """
-    Generic object nouns recognized in spoken object queries and count phrases.
-    """
-
-    OBJECT = "object"
-    """
-    Singular generic object noun.
-    """
-
-    OBJECTS = "objects"
-    """
-    Plural generic object noun.
-    """
-
-    ITEM = "item"
-    """
-    Singular generic item noun.
-    """
-
-    ITEMS = "items"
-    """
-    Plural generic item noun.
-    """
-
-    THING = "thing"
-    """
-    Singular informal object noun.
-    """
-
-    THINGS = "things"
-    """
-    Plural informal object noun.
-    """
-
-
-class DescriptorConnector(StrEnum):
-    """
-    Grammatical words ignored when parsing spoken person descriptors.
-    """
-
-    THE = "the"
-    """
-    Definite article.
-    """
-
-    A = "a"
-    """
-    Indefinite article before consonant sounds.
-    """
-
-    AN = "an"
-    """
-    Indefinite article before vowel sounds.
-    """
-
-    IN = "in"
-    """
-    Preposition introducing clothing.
-    """
-
-    WEARING = "wearing"
-    """
-    Participle introducing clothing.
-    """
-
-    WITH = "with"
-    """
-    Preposition introducing an attribute.
-    """
-
-    WHO = "who"
-    """
-    Relative pronoun.
-    """
-
-    IS = "is"
-    """
-    Singular copula verb.
-    """
-
-    ARE = "are"
-    """
-    Plural copula verb.
-    """
-
-    DRESSED = "dressed"
-    """
-    Participle introducing clothing.
-    """
-
-
-class DescriptorSynonym(StrEnum):
-    """
-    Alternative spellings mapped to canonical posture or color attributes.
-    """
-
-    LYING = "lying"
-    """
-    Standard English spelling of laying posture.
-    """
-
-    GREY = "grey"
-    """
-    British spelling of gray color.
+    Any person but the operator, as the official command generator says it.
     """
 
 
 # %% states
 @dataclass(frozen=True, kw_only=True)
-class PersonDescriptorConstraint:
+class PersonDescription:
     """
-    Structured person attributes parsed from a spoken descriptor.
-    """
-
-    posture: PersonPosture | None = None
-    """
-    Required posture when constrained.
+    The words for people who share a gesture, posture or clothing.
     """
 
-    gesture: PersonGesture | None = None
+    singular: str
     """
-    Required gesture when constrained.
-    """
-
-    clothing_color: Color | None = None
-    """
-    Required clothing color when constrained.
+    The words for one such person, such as *waving person*.
     """
 
-    clothing_item: ClothingItem | None = None
+    plural: str
     """
-    Required clothing item when constrained.
+    The words for several, such as *waving persons*.
     """
-
-    @property
-    def is_unconstrained(self) -> bool:
-        """
-        Whether the descriptor specifies no posture, gesture, or clothing attribute.
-        """
-        return not any(
-            (self.posture, self.gesture, self.clothing_color, self.clothing_item)
-        )
-
-    def combine(
-        self, *, other: PersonDescriptorConstraint
-    ) -> PersonDescriptorConstraint | None:
-        """
-        :param other: Another attribute constraint from the same descriptor phrase.
-        :return: The merged constraint, or none if both constrain an attribute
-            differently.
-        """
-        if any(
-            mine is not None and theirs is not None and mine != theirs
-            for mine, theirs in (
-                (self.posture, other.posture),
-                (self.gesture, other.gesture),
-                (self.clothing_color, other.clothing_color),
-                (self.clothing_item, other.clothing_item),
-            )
-        ):
-            return None
-        return PersonDescriptorConstraint(
-            posture=other.posture or self.posture,
-            gesture=other.gesture or self.gesture,
-            clothing_color=other.clothing_color or self.clothing_color,
-            clothing_item=other.clothing_item or self.clothing_item,
-        )
-
-    def satisfied_by(self, *, person: PersonState) -> bool:
-        """
-        :param person: A person state in the environment.
-        :return: Whether every constrained attribute matches the person.
-        """
-        return all(
-            required is None or actual == required
-            for required, actual in (
-                (self.posture, person.posture),
-                (self.gesture, person.gesture),
-                (self.clothing_color, person.clothing_color),
-                (self.clothing_item, person.clothing_item),
-            )
-        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -488,105 +305,103 @@ class PersonState:
 
     @classproperty
     @memoize
-    def gesture_phrases(cls) -> dict[tuple[str, ...], PersonGesture]:
+    def gesture_descriptions(cls) -> dict[PersonGesture, PersonDescription]:
         """
-        Spoken RoboKudo and CommandGenerator gesture word tuples mapped to
-        :class:`PersonGesture`.
+        The words of the official command generator for the people of each gesture.
         """
         return {
-            (PersonGesture.WAVING.value,): PersonGesture.WAVING,
-            ("raising", "left", "arm"): PersonGesture.RAISING_LEFT_ARM,
-            ("raising", "their", "left", "arm"): PersonGesture.RAISING_LEFT_ARM,
-            ("raising", "right", "arm"): PersonGesture.RAISING_RIGHT_ARM,
-            ("raising", "their", "right", "arm"): PersonGesture.RAISING_RIGHT_ARM,
-            ("pointing", "left"): PersonGesture.POINTING_LEFT,
-            ("pointing", "to", "the", "left"): PersonGesture.POINTING_LEFT,
-            ("pointing", "right"): PersonGesture.POINTING_RIGHT,
-            ("pointing", "to", "the", "right"): PersonGesture.POINTING_RIGHT,
+            PersonGesture.WAVING: PersonDescription(
+                singular="waving person", plural="waving persons"
+            ),
+            PersonGesture.RAISING_LEFT_ARM: PersonDescription(
+                singular="person raising their left arm",
+                plural="persons raising their left arm",
+            ),
+            PersonGesture.RAISING_RIGHT_ARM: PersonDescription(
+                singular="person raising their right arm",
+                plural="persons raising their right arm",
+            ),
+            PersonGesture.POINTING_LEFT: PersonDescription(
+                singular="person pointing to the left",
+                plural="persons pointing to the left",
+            ),
+            PersonGesture.POINTING_RIGHT: PersonDescription(
+                singular="person pointing to the right",
+                plural="persons pointing to the right",
+            ),
         }
 
     @classproperty
     @memoize
-    def phrase_constraints(
-        cls,
-    ) -> dict[tuple[str, ...], PersonDescriptorConstraint]:
+    def posture_descriptions(cls) -> dict[PersonPosture, PersonDescription]:
         """
-        Word-tuple table mapping posture, gesture, color, and clothing phrases to
-        constraints.
+        The words of the official command generator for the people of each posture.
         """
-        constraints: dict[tuple[str, ...], PersonDescriptorConstraint] = {
-            (posture.value,): PersonDescriptorConstraint(posture=posture)
-            for posture in PersonPosture
+        return {
+            PersonPosture.SITTING: PersonDescription(
+                singular="sitting person", plural="sitting persons"
+            ),
+            PersonPosture.STANDING: PersonDescription(
+                singular="standing person", plural="standing persons"
+            ),
+            PersonPosture.LAYING: PersonDescription(
+                singular="lying person", plural="lying persons"
+            ),
         }
-        constraints[(DescriptorSynonym.LYING.value,)] = PersonDescriptorConstraint(
-            posture=PersonPosture.LAYING
-        )
-        constraints.update(
-            {
-                phrase: PersonDescriptorConstraint(gesture=gesture)
-                for phrase, gesture in cls.gesture_phrases.items()
-            }
-        )
-        constraints.update(
-            {
-                (color.value,): PersonDescriptorConstraint(clothing_color=color)
-                for color in Color
-            }
-        )
-        constraints[(DescriptorSynonym.GREY.value,)] = PersonDescriptorConstraint(
-            clothing_color=Color.GRAY
-        )
-        for item in ClothingItem:
-            item_constraint = PersonDescriptorConstraint(clothing_item=item)
-            constraints[tuple(item.value.split())] = item_constraint
-            constraints[tuple(f"{item.value}s".split())] = item_constraint
-        return constraints
 
-    @classmethod
-    def parse_descriptor_constraints(
-        cls, *, descriptor: str
-    ) -> PersonDescriptorConstraint | None:
+    @staticmethod
+    def describe_clothing(*, color: Color, item: ClothingItem) -> PersonDescription:
         """
-        :param descriptor: A spoken person descriptor phrase.
-        :return: Parsed attribute constraints, or none on unknown or contradictory words.
+        :param color: The color of the clothing.
+        :param item: The garment.
+        :return: The words for people wearing it, such as *person wearing a red
+            jacket* and *people wearing red jackets*.
         """
-        tokens = tuple(descriptor.casefold().replace("-", " ").split())
-        if not tokens:
-            return None
-        constraints = cls.phrase_constraints
-        max_length = max(len(phrase) for phrase in constraints)
-        combined = PersonDescriptorConstraint()
-        mentions_person = False
-        index = 0
-        while index < len(tokens):
-            span_limit = min(max_length, len(tokens) - index)
-            matched_phrase = next(
-                (
-                    tokens[index : index + length]
-                    for length in range(span_limit, 0, -1)
-                    if tokens[index : index + length] in constraints
-                ),
-                None,
+        clothing = f"{color} {item}"
+        return PersonDescription(
+            singular=f"person wearing {indefinite_article(clothing)} {clothing}",
+            plural=f"people wearing {color} {ensure_plural(item)}",
+        )
+
+    @cached_property
+    def descriptions(self) -> tuple[PersonDescription, ...]:
+        """
+        The descriptions that fit the person: their gesture, posture and clothing.
+        """
+        descriptions = [
+            self.gesture_descriptions.get(self.gesture),
+            None
+            if self.posture is None
+            else self.posture_descriptions.get(self.posture),
+        ]
+        if self.clothing_color is not None and self.clothing_item is not None:
+            descriptions.append(
+                self.describe_clothing(
+                    color=self.clothing_color, item=self.clothing_item
+                )
             )
-            if matched_phrase is not None:
-                merged = combined.combine(other=constraints[matched_phrase])
-                if merged is None:
-                    return None
-                combined = merged
-                index += len(matched_phrase)
-                continue
-            token = tokens[index]
-            if token in DescriptorPersonWord:
-                mentions_person = True
-                index += 1
-                continue
-            if token in DescriptorConnector:
-                index += 1
-                continue
-            return None
-        if not (mentions_person or not combined.is_unconstrained):
-            return None
-        return combined
+        return tuple(
+            description for description in descriptions if description is not None
+        )
+
+    @cached_property
+    def spoken_names(self) -> frozenset[str]:
+        """
+        Every word group that singles the person out among others, lower case: the
+        name, any person but the operator, and each description, singular and plural.
+        """
+        anyone = (
+            () if self.name == PersonName.OPERATOR else (DescriptorPersonWord.PERSON,)
+        )
+        return frozenset(
+            words.casefold()
+            for words in (
+                self.name,
+                *anyone,
+                *(description.singular for description in self.descriptions),
+                *(description.plural for description in self.descriptions),
+            )
+        )
 
     def describe_feature(self, *, feature: PersonFeature) -> str | None:
         """
@@ -609,17 +424,10 @@ class PersonState:
 
     def matches_descriptor(self, *, descriptor: str) -> bool:
         """
-        :param descriptor: A person name or spoken attribute description.
-        :return: Whether this person matches the name or every described attribute.
+        :param descriptor: A name or description of people.
+        :return: Whether the words name or describe this person.
         """
-        if descriptor.casefold() == self.name.casefold():
-            return True
-        constraint = self.parse_descriptor_constraints(descriptor=descriptor)
-        if constraint is None:
-            return False
-        if self.name == PersonName.OPERATOR and constraint.is_unconstrained:
-            return False
-        return constraint.satisfied_by(person=self)
+        return descriptor.casefold() in self.spoken_names
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -654,15 +462,43 @@ class GeneralPurposeServiceRobotState:
     The people in the map.
     """
 
-    object_colors: dict[str, str] = field(default_factory=dict)
-    """
-    Optional color labels keyed by object identifier.
-    """
-
     last_action_result: str | None = None
     """
     The result produced by the most recent counting or feature-inspection step.
     """
+
+    def people_seen(
+        self, *, scene: GeneralPurposeServiceRobotScene
+    ) -> tuple[PersonState, ...]:
+        """
+        :param scene: The map.
+        :return: The people at the robot's location, or in its room while it stands in a
+            room.
+        """
+        return tuple(
+            person
+            for person in self.people
+            if self.robot_location
+            in (person.location, scene.location_rooms.get(person.location))
+        )
+
+    def objects_seen(
+        self, *, scene: GeneralPurposeServiceRobotScene
+    ) -> tuple[SceneObject, ...]:
+        """
+        :param scene: The map.
+        :return: The objects at the robot's location, or in its room while it stands in
+            a room, that no closed container hides.
+        """
+        return tuple(
+            scene.objects_by_identifier[identifier]
+            for identifier, place in self.object_locations.items()
+            if (
+                place not in scene.openable_place_identifiers
+                or place in self.open_containers
+            )
+            and self.robot_location in (place, scene.location_rooms.get(place))
+        )
 
     @classmethod
     def from_scene(
@@ -785,6 +621,23 @@ class EpisodeContext:
             scene_object
             for scene_object in self.scene.objects
             if scene_object.identifier in self.map_state.object_locations
+        )
+
+    @cached_property
+    def listed_objects(self) -> tuple[SceneObject, ...]:
+        """
+        The objects the map shows, in the order the prompt lists them: by the order of
+        the furniture and then the floors they lie on.
+        """
+        place_order = {
+            place.identifier: index
+            for index, place in enumerate((*self.scene.furniture, *self.scene.floors))
+        }
+        return tuple(
+            sorted(
+                self.visible_objects,
+                key=lambda scene_object: place_order[scene_object.place_identifier],
+            )
         )
 
     def spoken_person_names(self, *, instruction: str) -> frozenset[str]:

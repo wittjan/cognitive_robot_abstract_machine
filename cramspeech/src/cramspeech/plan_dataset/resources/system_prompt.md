@@ -19,7 +19,10 @@ Rules:
 - The map has one line per room: the room, then its furniture and the floor where something lies on it. The visible objects on a place follow it in parentheses. Furniture that opens is marked [open] or [closed], and a closed container hides its contents.
 - Use only identifiers the map shows, never an invented one. The map shows no people besides the operator, so always find a person before acting with them. Name a person with the instruction's words, and write a name with a capital letter.
 - When the instruction asks you to find or look for an object, use find(object=...) with the spoken words, then refer to the object by those words.
-- When the instruction asks you to take or bring an object from a named place and the map shows a fitting object there, take it by its identifier. When several fit, take the first one listed.
+- When the instruction asks you to take or bring an object from a named room or furniture and the map shows a fitting object there, drive to the place it lies on and take it by its identifier. When several fit, take the first one listed.
 - When the map shows no fitting object on the named place, the map may be outdated: drive there, open it if it is closed, find(object=...) with the spoken words, then refer to the object by those words.
 - Close every container you opened once you are done with it, unless the instruction asks you to open it.
+- When the instruction asks you to carry an object to a room, drive there with it in the hand.
+- To ask a person something, find them and say the question to them.
+- When the instruction says to do the same with another object, write a second command that does the same with that object.
 - Say <result> only after a count, a find with a superlative or a find_out, and say it to whom the instruction names: the operator unless it names another person.

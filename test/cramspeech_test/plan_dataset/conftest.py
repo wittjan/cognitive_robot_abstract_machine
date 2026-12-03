@@ -115,6 +115,19 @@ class HouseholdScenario:
     Every room, place and visible object, and the people the map shows.
     """
 
+    @property
+    def entity_identifiers(self) -> frozenset[str]:
+        """
+        The identifiers of every room, place, object and person of the truth.
+        """
+        return frozenset(
+            {
+                *self.scene.location_identifiers,
+                *self.scene.objects_by_identifier,
+                *(person.name for person in self.truth_state.people),
+            }
+        )
+
 
 @pytest.fixture
 def household() -> HouseholdScenario:
@@ -199,11 +212,6 @@ def household() -> HouseholdScenario:
             for scene_object in scene.objects
         },
         open_containers=frozenset(),
-        object_colors={
-            "apple_1": Color.RED,
-            "apple_2": Color.YELLOW,
-            "mug_1": Color.BLUE,
-        },
         people=(
             PersonState(name=PersonName.OPERATOR, location="kitchen_1"),
             PersonState(

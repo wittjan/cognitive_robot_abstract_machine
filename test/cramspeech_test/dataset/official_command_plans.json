@@ -8,13 +8,11 @@
       "find(person=\"lying person\")",
       "say(text=\"<tomorrow>\")"
     ],
-    "goals": [
-      {"call": "say(text=\"<tomorrow>\")", "person_beside_robot": "bob"}
-    ],
+    "named": ["bob", "bedroom_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"bedroom_1\")", "say(text=\"<tomorrow>\")"],
-        "failure": "goal_not_satisfied"
+        "failure": "no_listener"
       }
     ]
   },
@@ -27,9 +25,7 @@
       "find(person=\"Alice\")",
       "follow(person=\"Alice\", destination=\"kitchen_1\")"
     ],
-    "goals": [
-      {"call": "follow(person=\"alice\", destination=\"kitchen_1\")"}
-    ],
+    "named": ["alice", "kitchen_1", "living_room_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"living_room_1\")", "follow(person=\"Alice\", destination=\"kitchen_1\")"],
@@ -48,9 +44,7 @@
       "navigate(location=\"shelf_1\")",
       "place(object=\"apple\", location=\"shelf_1\")"
     ],
-    "goals": [
-      {"call": "place(object=\"apple_1\", location=\"shelf_1\")"}
-    ],
+    "named": ["apple_1", "shelf_1", "kitchen_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"kitchen_1\")", "pick_up(object=\"apple\")"],
@@ -68,9 +62,7 @@
       "navigate(location=\"trash_can_1\")",
       "place(object=\"mug_1\", location=\"trash_can_1\")"
     ],
-    "goals": [
-      {"call": "place(object=\"mug_1\", location=\"trash_can_1\")"}
-    ],
+    "named": ["mug_1", "trash_can_1", "kitchen_table_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"mug_1\")", "place(object=\"mug_1\", location=\"trash_can_1\")"],
@@ -88,9 +80,7 @@
       "navigate(person=\"operator\")",
       "give(object=\"apple_1\", person=\"operator\")"
     ],
-    "goals": [
-      {"call": "give(object=\"apple_1\", person=\"operator\")"}
-    ],
+    "named": ["apple_1", "kitchen_table_1", "operator"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"apple_1\")", "give(object=\"apple_1\", person=\"operator\")"],
@@ -109,9 +99,7 @@
       "find(person=\"waving person\")",
       "give(object=\"mug_1\", person=\"waving person\")"
     ],
-    "goals": [
-      {"call": "give(object=\"mug_1\", person=\"charlie\")"}
-    ],
+    "named": ["mug_1", "charlie", "kitchen_table_1", "living_room_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"mug_1\")", "navigate(location=\"living_room_1\")", "give(object=\"mug_1\", person=\"waving person\")"],
@@ -130,9 +118,7 @@
       "find(person=\"Bob\")",
       "give(object=\"apple_1\", person=\"Bob\")"
     ],
-    "goals": [
-      {"call": "give(object=\"apple_1\", person=\"bob\")"}
-    ],
+    "named": ["apple_1", "bob", "kitchen_table_1", "bedroom_1"],
     "wrong_plans": []
   },
   {
@@ -144,9 +130,7 @@
       "find(person=\"standing person\")",
       "follow(person=\"standing person\")"
     ],
-    "goals": [
-      {"call": "follow(person=\"charlie\")"}
-    ],
+    "named": ["charlie", "living_room_1"],
     "wrong_plans": []
   },
   {
@@ -158,9 +142,7 @@
       "find(person=\"sitting person\")",
       "guide(person=\"sitting person\", destination=\"kitchen_table_1\")"
     ],
-    "goals": [
-      {"call": "guide(person=\"alice\", destination=\"kitchen_table_1\")"}
-    ],
+    "named": ["alice", "kitchen_table_1", "living_room_1"],
     "wrong_plans": []
   },
   {
@@ -174,9 +156,7 @@
       "navigate(person=\"operator\")",
       "give(object=\"fruit\", person=\"operator\")"
     ],
-    "goals": [
-      {"call": "give(object=\"apple_1\", person=\"operator\")"}
-    ],
+    "named": ["apple_1", "kitchen_1", "operator"],
     "wrong_plans": []
   },
   {
@@ -188,13 +168,11 @@
       "find(person=\"Alice\")",
       "say(text=\"<team_name>\")"
     ],
-    "goals": [
-      {"call": "say(text=\"<team_name>\")", "person_beside_robot": "alice"}
-    ],
+    "named": ["alice", "living_room_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"living_room_1\")", "say(text=\"<team_name>\")", "find(person=\"Alice\")"],
-        "failure": "goal_not_satisfied"
+        "failure": "no_listener"
       }
     ]
   },
@@ -208,18 +186,15 @@
       "navigate(person=\"operator\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "count(object=\"fruits\")", "robot_location": "kitchen_table_1"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
-    ],
+    "named": ["kitchen_table_1", "operator"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"kitchen_table_1\")", "count(object=\"fruits\")", "say(text=\"<result>\")", "navigate(person=\"operator\")"],
-        "failure": "goal_not_satisfied"
+        "failure": "no_listener"
       },
       {
         "plan": ["navigate(location=\"kitchen_1\")", "count(object=\"fruits\")", "navigate(person=\"operator\")", "say(text=\"<result>\")"],
-        "failure": "goal_not_satisfied"
+        "failure": "unnamed_entity"
       }
     ]
   },
@@ -233,10 +208,7 @@
       "navigate(person=\"operator\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "count(person=\"waving persons\")", "robot_location": "living_room_1"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
-    ],
+    "named": ["living_room_1", "operator"],
     "wrong_plans": []
   },
   {
@@ -250,10 +222,7 @@
       "navigate(person=\"operator\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "find_out(person=\"charlie\", feature=\"name\")"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
-    ],
+    "named": ["charlie", "sofa_1", "operator"],
     "wrong_plans": []
   },
   {
@@ -266,10 +235,7 @@
       "navigate(person=\"operator\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "find(object=\"apple_1\", superlative=\"heaviest\")", "robot_location": "kitchen_table_1"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
-    ],
+    "named": ["apple_1", "kitchen_table_1", "operator"],
     "wrong_plans": []
   },
   {
@@ -281,9 +247,7 @@
       "find(person=\"person raising their left arm\")",
       "say(text=\"<day_of_month>\")"
     ],
-    "goals": [
-      {"call": "say(text=\"<day_of_month>\")", "person_beside_robot": "alice"}
-    ],
+    "named": ["alice", "living_room_1"],
     "wrong_plans": []
   },
   {
@@ -295,9 +259,7 @@
       "find(person=\"Charlie\")",
       "follow(person=\"Charlie\", destination=\"office_1\")"
     ],
-    "goals": [
-      {"call": "follow(person=\"charlie\", destination=\"office_1\")"}
-    ],
+    "named": ["charlie", "office_1", "sofa_1"],
     "wrong_plans": []
   },
   {
@@ -309,9 +271,7 @@
       "find(person=\"Charlie\")",
       "guide(person=\"Charlie\", destination=\"bedroom_1\")"
     ],
-    "goals": [
-      {"call": "guide(person=\"charlie\", destination=\"bedroom_1\")"}
-    ],
+    "named": ["charlie", "bedroom_1", "sofa_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"sofa_1\")", "guide(person=\"Charlie\", destination=\"bedroom_1\")"],
@@ -328,9 +288,7 @@
       "find(person=\"lying person\")",
       "guide(person=\"lying person\", destination=\"kitchen_1\")"
     ],
-    "goals": [
-      {"call": "guide(person=\"bob\", destination=\"kitchen_1\")"}
-    ],
+    "named": ["bob", "kitchen_1", "bed_1"],
     "wrong_plans": []
   },
   {
@@ -342,13 +300,11 @@
       "find(person=\"person wearing a gray shirt\")",
       "guide(person=\"person wearing a gray shirt\", destination=\"kitchen_table_1\")"
     ],
-    "goals": [
-      {"call": "guide(person=\"charlie\", destination=\"kitchen_table_1\")"}
-    ],
+    "named": ["charlie", "kitchen_table_1", "sofa_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"living_room_1\")", "find(person=\"person wearing a blue shirt\")"],
-        "failure": "person_not_found"
+        "failure": "unnamed_entity"
       }
     ]
   },
@@ -362,13 +318,11 @@
       "navigate(person=\"operator\")",
       "give(object=\"mug_1\", person=\"operator\")"
     ],
-    "goals": [
-      {"call": "give(object=\"mug_1\", person=\"operator\")"}
-    ],
+    "named": ["mug_1", "kitchen_table_1", "operator"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"kitchen_table_1\")", "pick_up(object=\"apple_1\")", "navigate(person=\"operator\")", "give(object=\"apple_1\", person=\"operator\")"],
-        "failure": "goal_not_satisfied"
+        "failure": "unnamed_entity"
       }
     ]
   },
@@ -382,10 +336,7 @@
       "navigate(person=\"operator\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "find(object=\"apple_1\", superlative=\"biggest\")", "robot_location": "kitchen_table_1"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
-    ],
+    "named": ["apple_1", "kitchen_table_1", "operator"],
     "wrong_plans": []
   },
   {
@@ -398,10 +349,7 @@
       "say(text=\"<greeting>\")",
       "follow(person=\"person wearing a blue t shirt\", destination=\"office_1\")"
     ],
-    "goals": [
-      {"call": "say(text=\"<greeting>\")", "person_beside_robot": "alice"},
-      {"call": "follow(person=\"alice\", destination=\"office_1\")"}
-    ],
+    "named": ["alice", "office_1", "living_room_1"],
     "wrong_plans": []
   },
   {
@@ -414,10 +362,7 @@
       "say(text=\"<greeting>\")",
       "guide(person=\"Bob\", destination=\"sofa_1\")"
     ],
-    "goals": [
-      {"call": "say(text=\"<greeting>\")", "person_beside_robot": "bob"},
-      {"call": "guide(person=\"bob\", destination=\"sofa_1\")"}
-    ],
+    "named": ["bob", "sofa_1", "bedroom_1"],
     "wrong_plans": []
   },
   {
@@ -430,10 +375,7 @@
       "navigate(location=\"bedroom_1\")",
       "find(person=\"Emma\")"
     ],
-    "goals": [
-      {"call": "find(person=\"emma\")", "robot_location": "armchair_1"},
-      {"call": "find(person=\"emma\")", "robot_location": "bedroom_1"}
-    ],
+    "named": ["emma", "armchair_1", "bedroom_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"bedroom_1\")", "find(person=\"Emma\")"],
@@ -451,10 +393,7 @@
       "navigate(person=\"operator\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "count(person=\"people wearing red jackets\")", "robot_location": "bedroom_1"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "operator"}
-    ],
+    "named": ["bedroom_1", "operator"],
     "wrong_plans": []
   },
   {
@@ -469,14 +408,11 @@
       "find(person=\"person\")",
       "say(text=\"<result>\")"
     ],
-    "goals": [
-      {"call": "find_out(person=\"charlie\", feature=\"gesture\")"},
-      {"call": "say(text=\"<result>\")", "person_beside_robot": "bob"}
-    ],
+    "named": ["charlie", "bob", "sofa_1", "bed_1"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"sofa_1\")", "find(person=\"person\")", "find_out(person=\"person\", feature=\"gesture\")", "navigate(person=\"operator\")", "say(text=\"<result>\")"],
-        "failure": "goal_not_satisfied"
+        "failure": "unnamed_entity"
       }
     ]
   },
@@ -489,9 +425,7 @@
       "find(person=\"lying person\")",
       "follow(person=\"lying person\")"
     ],
-    "goals": [
-      {"call": "follow(person=\"bob\")"}
-    ],
+    "named": ["bob", "bedroom_1"],
     "wrong_plans": []
   },
   {
@@ -507,9 +441,7 @@
       "navigate(person=\"operator\")",
       "give(object=\"apple\", person=\"operator\")"
     ],
-    "goals": [
-      {"call": "give(object=\"apple_2\", person=\"operator\")"}
-    ],
+    "named": ["apple_2", "fridge_1", "operator"],
     "wrong_plans": [
       {
         "plan": ["navigate(location=\"fridge_1\")", "open(location=\"fridge_1\")", "find(object=\"apple\")", "pick_up(object=\"apple\")", "navigate(person=\"operator\")", "give(object=\"apple\", person=\"operator\")"],
@@ -529,9 +461,7 @@
       "navigate(location=\"fridge_1\")",
       "open(location=\"fridge_1\")"
     ],
-    "goals": [
-      {"call": "open(location=\"fridge_1\")"}
-    ],
+    "named": ["fridge_1"],
     "wrong_plans": [
       {
         "plan": ["open(location=\"fridge_1\")"],

@@ -25,11 +25,7 @@ from cramspeech.plan_dataset.templates import (
     UtteranceStyle,
     WrittenCommand,
 )
-from cramspeech.plan_dataset.verifier import (
-    GoalSpecification,
-    PlanVerifier,
-    VerificationResult,
-)
+from cramspeech.plan_dataset.verifier import PlanVerifier, VerificationResult
 
 
 # %% episodes
@@ -64,14 +60,10 @@ class GeneratedEpisode:
     What the robot does.
     """
 
-    goals: tuple[GoalSpecification, ...]
+    named_entity_identifiers: tuple[frozenset[str], ...]
     """
-    What the plan must achieve.
-    """
-
-    referenced_entity_identifiers: frozenset[str]
-    """
-    The identifiers of the rooms, places, objects and people the instruction names.
+    The identifiers of the rooms, places, objects and people each command names, in the
+    order of the plan's commands.
     """
 
 
@@ -83,7 +75,10 @@ class EpisodeGenerator:
 
     maximum_command_count: int = 3
     """
-    The most commands one instruction chains.
+    The most commands the plan of one instruction holds.
+
+    A spoken command that refers back to its first task, such as *then do the same with
+    a bowl*, holds two.
     """
 
     attempts_per_main_template: int = 3
@@ -124,12 +119,21 @@ class EpisodeGenerator:
         )
         commands: list[WrittenCommand] = []
         used_identifiers: frozenset[str] = frozenset()
-        for _ in range(random_number_generator.randint(1, self.maximum_command_count)):
+        plan_command_count = random_number_generator.randint(
+            1, self.maximum_command_count
+        )
+        while (
+            remaining_plan_count := plan_command_count
+            - sum(len(command.plans) for command in commands)
+        ) > 0:
             command = self.write_rarest_command(
                 writer=writer,
                 used_identifiers=used_identifiers,
                 required_identifier=(
                     None if commands else context.changed_entity_identifier
+                ),
+                maximum_plan_count=(
+                    remaining_plan_count if commands else self.maximum_command_count
                 ),
             )
             if command is None:
@@ -145,10 +149,19 @@ class EpisodeGenerator:
             utterance_style=utterance_style,
             random_number_generator=random_number_generator,
         )
-        plan = InstructionPlan(commands=tuple(command.plan for command in commands))
-        goals = tuple(goal for command in commands for goal in command.goals)
+        plan = InstructionPlan(
+            commands=tuple(plan for command in commands for plan in command.plans)
+        )
+        named_entity_identifiers = tuple(
+            command.referenced_entity_identifiers
+            for command in commands
+            for _ in command.plans
+        )
         if not self.verify(
-            context=context, instruction=instruction, plan=plan, goals=goals
+            context=context,
+            instruction=instruction,
+            plan=plan,
+            named_entity_identifiers=named_entity_identifiers,
         ).is_verified:
             return None
         return GeneratedEpisode(
@@ -157,8 +170,7 @@ class EpisodeGenerator:
             utterance_style=utterance_style,
             instruction=instruction,
             plan=plan,
-            goals=goals,
-            referenced_entity_identifiers=used_identifiers,
+            named_entity_identifiers=named_entity_identifiers,
         )
 
     def write_rarest_command(
@@ -167,11 +179,13 @@ class EpisodeGenerator:
         writer: CommandWriter,
         used_identifiers: frozenset[str],
         required_identifier: str | None,
+        maximum_plan_count: int,
     ) -> WrittenCommand | None:
         """
         :param writer: Chooses what the command names, the rarest kinds first.
         :param used_identifiers: The entities earlier commands of the instruction name.
         :param required_identifier: An entity the command must name, or none.
+        :param maximum_plan_count: The most plan commands the command may write.
         :return: A command of the rarest main template that names the required entity
             and none of the used ones, or none if no template writes such a command.
         """
@@ -182,6 +196,7 @@ class EpisodeGenerator:
                 command = self.write_parts(writer=writer, main_template=template)
                 if (
                     command is not None
+                    and len(command.plans) <= maximum_plan_count
                     and not command.referenced_entity_identifiers & used_identifiers
                     and (
                         required_identifier is None
@@ -260,25 +275,32 @@ class EpisodeGenerator:
         :raises UnverifiedOraclePlan: If the plan the parts wrote does not verify.
         """
         instruction = " ".join(part.utterance for part in parts)
-        plan = CommandPlan(steps=tuple(step for part in parts for step in part.steps))
-        goals = tuple(goal for part in parts for goal in part.goals)
+        plans = (
+            CommandPlan(steps=tuple(step for part in parts for step in part.steps)),
+            *(
+                CommandPlan(steps=part.next_command_steps)
+                for part in parts
+                if part.next_command_steps
+            ),
+        )
+        referenced_entity_identifiers = frozenset(
+            identifier
+            for part in parts
+            for identifier in part.referenced_entity_identifiers
+        )
+        plan = InstructionPlan(commands=plans)
         result = self.verify(
             context=writer.context,
             instruction=instruction,
-            plan=InstructionPlan(commands=(plan,)),
-            goals=goals,
+            plan=plan,
+            named_entity_identifiers=(referenced_entity_identifiers,) * len(plans),
         )
         if not result.is_verified:
             raise UnverifiedOraclePlan(plan_text=plan.to_python_text(), result=result)
         return WrittenCommand(
             instruction=instruction,
-            plan=plan,
-            goals=goals,
-            referenced_entity_identifiers=frozenset(
-                identifier
-                for part in parts
-                for identifier in part.referenced_entity_identifiers
-            ),
+            plans=plans,
+            referenced_entity_identifiers=referenced_entity_identifiers,
             kinds=tuple(part.kind for part in parts),
         )
 
@@ -288,13 +310,13 @@ class EpisodeGenerator:
         context: EpisodeContext,
         instruction: str,
         plan: InstructionPlan,
-        goals: tuple[GoalSpecification, ...],
+        named_entity_identifiers: tuple[frozenset[str], ...],
     ) -> VerificationResult:
         """
         :param context: The map of the episode and its states.
         :param instruction: What the operator says.
         :param plan: The plan for the instruction.
-        :param goals: What the plan must achieve.
+        :param named_entity_identifiers: What each command of the instruction names.
         :return: How the plan fares on the truth, with what the map shows and the names
             the instruction says counted as revealed.
         """
@@ -303,7 +325,7 @@ class EpisodeGenerator:
             scene=context.scene,
             truth_state=context.truth_state,
             map_state=context.map_state,
-            goals=goals,
+            named_entity_identifiers=named_entity_identifiers,
             revealed_entity_identifiers=context.revealed_entity_identifiers
             | context.spoken_person_names(instruction=instruction),
         )

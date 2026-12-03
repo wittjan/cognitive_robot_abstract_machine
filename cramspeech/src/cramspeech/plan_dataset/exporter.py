@@ -28,7 +28,6 @@ from semantic_digital_twin.predefined_maps.kitchen_environment import KitchenEnv
 from semantic_digital_twin.world_source import WorldSource
 from typing_extensions import Iterable, TextIO
 
-from cramspeech.plan_dataset.exceptions import UnverifiedOraclePlan
 from cramspeech.plan_dataset.formatting import ChatRole, SingleTurnMapPromptFormatter
 from cramspeech.plan_dataset.generator import EpisodeGenerator, GeneratedEpisode
 from cramspeech.plan_dataset.manifest import (
@@ -36,12 +35,11 @@ from cramspeech.plan_dataset.manifest import (
     OutputFileName,
     SplitSummary,
 )
-from cramspeech.plan_dataset.plan_language import InstructionPlan, PlanAction
+from cramspeech.plan_dataset.plan_language import PlanAction
 from cramspeech.plan_dataset.procthor_source import MeshlessProcthorWorldSource
 from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
 from cramspeech.plan_dataset.state import SituationKind, SituationPerturber
 from cramspeech.plan_dataset.templates import ChoiceBalance, CommandKind
-from cramspeech.plan_dataset.verifier import PlanVerifier
 
 
 # %% files
@@ -331,11 +329,6 @@ class DatasetExporter:
     Formats generated episodes into chat records.
     """
 
-    verifier: PlanVerifier = field(default_factory=PlanVerifier)
-    """
-    Verifies formatted plans before writing them.
-    """
-
     @cached_property
     def tokenizer(self) -> Llama:
         """
@@ -353,7 +346,6 @@ class DatasetExporter:
         A house is exported at most once, in the first split that holds it.
 
         :return: The manifest that was written.
-        :raises UnverifiedOraclePlan: If a formatted record fails verification.
         """
         self.configuration.output_directory.mkdir(parents=True, exist_ok=True)
         exported_house_digests: set[str] = set()
@@ -535,31 +527,16 @@ class DatasetExporter:
 
     def format_record(self, *, episode: GeneratedEpisode) -> ExportedRecord:
         """
-        :param episode: The episode the record holds.
-        :return: One training record as text and its token count.
-        :raises UnverifiedOraclePlan: If the formatted record fails verification.
+        :param episode: A verified episode.
+        :return: Its training record as text, with its user's turn and token count.
         """
-        context = episode.context
         formatted_episode = self.formatter.format_episode(episode=episode)
-        user_turn = next(
-            message.content
-            for message in formatted_episode.messages
-            if message.role is ChatRole.USER
-        )
-        plan_text = formatted_episode.messages[-1].content
-        parsed_plan = InstructionPlan.from_python_text(text=plan_text)
-        result = self.verifier.verify_plan(
-            plan_text=plan_text,
-            scene=context.scene,
-            truth_state=context.truth_state,
-            map_state=context.map_state,
-            goals=episode.goals,
-            revealed_entity_identifiers=formatted_episode.revealed_entity_identifiers,
-        )
-        if not result.is_verified or parsed_plan != episode.plan:
-            raise UnverifiedOraclePlan(plan_text=plan_text, result=result)
         return ExportedRecord(
-            user_turn=user_turn,
+            user_turn=next(
+                message.content
+                for message in formatted_episode.messages
+                if message.role is ChatRole.USER
+            ),
             text=formatted_episode.to_record_text(),
             token_count=len(
                 self.tokenizer.tokenize(

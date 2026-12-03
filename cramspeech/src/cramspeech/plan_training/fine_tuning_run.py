@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 # %% settings
 class LoraTargetModule(StrEnum):
     """
-    The linear layers of a Qwen3 decoder layer that LoRA can adapt.
+    The linear layers of a Qwen2.5 decoder layer that LoRA can adapt.
     """
 
     QUERY_PROJECTION = "q_proj"
@@ -83,6 +83,25 @@ class GgufQuantization(StrEnum):
     """
 
 
+class TrainingOptimizer(StrEnum):
+    """
+    The optimizers a run can update the LoRA matrices with, as Unsloth names them.
+    """
+
+    ADAMW_FLASH = "adamw_flash"
+    """
+    FlashAdamW of the flashoptim package, which keeps the optimizer state in fewer
+    bytes per parameter.
+
+    .. note:: It runs only on NVIDIA graphics cards and needs flashoptim installed.
+    """
+
+    ADAMW_TORCH = "adamw_torch"
+    """
+    The AdamW of PyTorch.
+    """
+
+
 @dataclass(frozen=True, kw_only=True)
 class FineTuningConfiguration:
     """
@@ -99,7 +118,7 @@ class FineTuningConfiguration:
     The directory the run writes to, which must not exist yet.
     """
 
-    base_model_name: str = "unsloth/Qwen3-1.7B"
+    base_model_name: str = "unsloth/Qwen2.5-3B-Instruct"
     """
     The Hugging Face name of the model to fine-tune.
     """
@@ -109,12 +128,12 @@ class FineTuningConfiguration:
     The most tokens of one record, as long as the plan model's context.
     """
 
-    lora_rank: int = 16
+    lora_rank: int = 32
     """
     The rank of the LoRA matrices.
     """
 
-    lora_alpha: int = 32
+    lora_alpha: int = 64
     """
     Scales what LoRA adds to a layer by this value over :attr:`lora_rank`.
     """
@@ -127,6 +146,11 @@ class FineTuningConfiguration:
     lora_target_modules: tuple[LoraTargetModule, ...] = tuple(LoraTargetModule)
     """
     The layers LoRA adapts.
+    """
+
+    optimizer: TrainingOptimizer = TrainingOptimizer.ADAMW_TORCH
+    """
+    The optimizer that updates the LoRA matrices.
     """
 
     learning_rate: float = 2e-4
@@ -159,12 +183,13 @@ class FineTuningConfiguration:
     The forward passes whose gradients make one optimizer step.
     """
 
-    maximum_epoch_count: float = 2.0
+    maximum_step_count: int = 200
     """
-    The passes over the training records after which training stops at the latest.
+    The optimizer steps after which training stops at the latest, about two passes over
+    1,500 records at the default batch.
     """
 
-    evaluation_interval_steps: int = 200
+    evaluation_interval_steps: int = 25
     """
     The optimizer steps between two evaluations and checkpoints.
     """
@@ -201,7 +226,7 @@ class FineTuningConfiguration:
     How many records of each test file, drawn once, the best model is scored on.
     """
 
-    generation_batch_size: int = 16
+    generation_batch_size: int = 4
     """
     How many plans the model writes at once.
     """
@@ -211,9 +236,9 @@ class FineTuningConfiguration:
     The most tokens the model writes for one plan.
     """
 
-    record_limit: int | None = None
+    record_limit: int | None = 1500
     """
-    The most records read from the training and the validation file, for short trials.
+    The most records read from the training and the validation file.
     """
 
     seed: int = 0
@@ -243,9 +268,9 @@ class StopReason(StrEnum):
     The plan exact match stopped improving for the patience.
     """
 
-    EPOCH_LIMIT = "epoch_limit"
+    STEP_LIMIT = "step_limit"
     """
-    Training ran for the most epochs.
+    Training ran for the most steps.
     """
 
 
@@ -355,7 +380,7 @@ class FineTuningSummary:
             configuration=configuration,
             stop_reason=StopReason.EARLY_STOPPING
             if state.global_step < state.max_steps
-            else StopReason.EPOCH_LIMIT,
+            else StopReason.STEP_LIMIT,
             step_count=state.global_step,
             seconds_per_step=training_seconds / state.global_step,
             peak_gpu_memory_gigabytes=torch.cuda.max_memory_allocated() / 2**30,

@@ -6,82 +6,38 @@ dataset generator reads, built in a few milliseconds.
 from __future__ import annotations
 
 import gzip
+import inspect
 import json
-import math
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
 
-from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
-from semantic_digital_twin.adapters.procthor.procthor_parser import (
-    unity_to_semantic_digital_twin_transform,
-)
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.semantic_annotations import semantic_annotations
 from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 from semantic_digital_twin.semantic_annotations.natural_language import (
     NaturalLanguageDescription,
     NaturalLanguageWithTypeDescription,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    Apple,
     Armchair,
-    Bathroom,
-    Bedroom,
-    Book,
-    Bottle,
-    Bowl,
-    Bread,
-    Chair,
-    CoffeeMachine,
-    CoffeeTable,
-    Cloth,
-    CounterTop,
-    Cup,
-    Desk,
-    DiningTable,
-    Dresser,
     Floor,
-    Fork,
-    Fridge,
-    Kettle,
-    Kitchen,
     Knife,
-    Lettuce,
-    LivingRoom,
-    Microwave,
-    Mug,
-    Pan,
-    Pen,
-    Pencil,
-    Plate,
-    Pot,
-    Potato,
+    Room,
     SaltContainer,
-    SideTable,
-    Sink,
-    Sofa,
-    SoapBottle,
-    Spoon,
-    SprayBottle,
     Sponge,
-    Statue,
-    Toaster,
-    Tomato,
     TrashCan,
     TumbleDryer,
-    Vase,
-    WashingMachine,
-    WineBottle,
 )
 from cramspeech.plan_dataset.exceptions import UnknownProcthorType
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.world_source import WorldSource
-from typing_extensions import Any, Callable, Iterator, Self, Sequence
+from typing_extensions import Any, Callable, Iterator, Self
 
 
 # %% ProcTHOR vocabulary
@@ -110,39 +66,9 @@ class ProcthorJsonKey(StrEnum):
     The kind of a room.
     """
 
-    FLOOR_POLYGON = "floorPolygon"
-    """
-    The corners of the floor of a room.
-    """
-
-    POSITION = "position"
-    """
-    Where an object stands, in Unity's world frame.
-    """
-
-    ROTATION = "rotation"
-    """
-    How an object is turned, in degrees around each Unity axis.
-    """
-
     CHILDREN = "children"
     """
     The objects that stand on or in an object.
-    """
-
-    X = "x"
-    """
-    The first coordinate of a position or rotation.
-    """
-
-    Y = "y"
-    """
-    The second coordinate of a position or rotation, which points up.
-    """
-
-    Z = "z"
-    """
-    The third coordinate of a position or rotation.
     """
 
 
@@ -286,172 +212,19 @@ class DescribedFurnitureType(StrEnum):
     """
 
 
-class DescribedObjectType(StrEnum):
+class SpelledProcthorType(StrEnum):
     """
-    Types of ProcTHOR objects that no annotation models, so a typed description in
-    natural language stands for them. At the top level of a house these lie on the
-    floor of their room.
-    """
-
-    BOOTS = "Boots"
-    """
-    Boots on the floor.
-    """
-
-    DOG_BED = "DogBed"
-    """
-    A dog bed on the floor.
-    """
-
-    GARBAGE_BAG = "GarbageBag"
-    """
-    A garbage bag on the floor.
-    """
-
-    LAUNDRY_HAMPER = "LaundryHamper"
-    """
-    A laundry hamper on the floor.
-    """
-
-    VACUUM_CLEANER = "VacuumCleaner"
-    """
-    A vacuum cleaner on the floor.
-    """
-
-    CART = "Cart"
-    """
-    A cart on the floor.
-    """
-
-    BASEBALL_BAT = "BaseballBat"
-    """
-    A baseball bat.
-    """
-
-    BASKETBALL = "BasketBall"
-    """
-    A basketball.
-    """
-
-    HOUSE_PLANT = "HousePlant"
-    """
-    A house plant.
+    Types of ProcTHOR objects that the source treats on their own.
     """
 
     BOX = "Box"
     """
-    A box, which is a place instead when other objects stand in it.
+    A box, which is a place instead of an object when other objects stand in it.
     """
 
-    PEPPER_SHAKER = "PepperShaker"
+    BASKETBALL = "BasketBall"
     """
-    A pepper shaker.
-    """
-
-    ALARM_CLOCK = "AlarmClock"
-    """
-    An alarm clock.
-    """
-
-    CELL_PHONE = "CellPhone"
-    """
-    A cell phone.
-    """
-
-    REMOTE_CONTROL = "RemoteControl"
-    """
-    A remote control.
-    """
-
-    PILLOW = "Pillow"
-    """
-    A pillow.
-    """
-
-    LAPTOP = "Laptop"
-    """
-    A laptop.
-    """
-
-    EGG = "Egg"
-    """
-    An egg.
-    """
-
-    CREDIT_CARD = "CreditCard"
-    """
-    A credit card.
-    """
-
-    KEY_CHAIN = "KeyChain"
-    """
-    A key chain.
-    """
-
-    CANDLE = "Candle"
-    """
-    A candle.
-    """
-
-    WATCH = "Watch"
-    """
-    A watch.
-    """
-
-    TISSUE_BOX = "TissueBox"
-    """
-    A box of tissues.
-    """
-
-    SOAP_BAR = "SoapBar"
-    """
-    A bar of soap.
-    """
-
-    NEWSPAPER = "Newspaper"
-    """
-    A newspaper.
-    """
-
-    LADLE = "Ladle"
-    """
-    A ladle.
-    """
-
-    SPATULA = "Spatula"
-    """
-    A spatula.
-    """
-
-    CD = "CD"
-    """
-    A compact disc.
-    """
-
-    DUMBBELL = "Dumbbell"
-    """
-    A dumbbell.
-    """
-
-    TEDDY_BEAR = "TeddyBear"
-    """
-    A teddy bear.
-    """
-
-    TENNIS_RACKET = "TennisRacket"
-    """
-    A tennis racket.
-    """
-
-
-class CompressionSuffix(StrEnum):
-    """
-    The file suffixes that tell how a house file is compressed.
-    """
-
-    GZIP = ".gz"
-    """
-    A file compressed with gzip.
+    A basketball, spelled as :attr:`NormalizedDescribedTypeName.BASKETBALL` in labels.
     """
 
 
@@ -466,61 +239,18 @@ class NormalizedDescribedTypeName(StrEnum):
     """
 
 
+class CompressionSuffix(StrEnum):
+    """
+    The file suffixes that tell how a house file is compressed.
+    """
+
+    GZIP = ".gz"
+    """
+    A file compressed with gzip.
+    """
+
+
 # %% records
-@dataclass(frozen=True, kw_only=True)
-class UnityPose:
-    """
-    A position and a rotation in Unity's left-handed frame, as a ProcTHOR house gives
-    them.
-    """
-
-    x: float
-    """
-    The first coordinate, in meters.
-    """
-
-    y: float
-    """
-    The second coordinate, in meters, which points up.
-    """
-
-    z: float
-    """
-    The third coordinate, in meters.
-    """
-
-    rotation_x: float = 0.0
-    """
-    The rotation around the first axis, in degrees.
-    """
-
-    rotation_y: float = 0.0
-    """
-    The rotation around the second axis, in degrees.
-    """
-
-    rotation_z: float = 0.0
-    """
-    The rotation around the third axis, in degrees.
-    """
-
-    @property
-    def world_transform(self) -> HomogeneousTransformationMatrix:
-        """
-        The pose in the right-handed frame of the semantic digital twin.
-        """
-        return unity_to_semantic_digital_twin_transform(
-            HomogeneousTransformationMatrix.from_xyz_rpy(
-                self.x,
-                self.y,
-                self.z,
-                math.radians(self.rotation_x),
-                math.radians(self.rotation_y),
-                math.radians(self.rotation_z),
-            )
-        )
-
-
 @dataclass(frozen=True, kw_only=True)
 class ProcthorObjectRecord:
     """
@@ -542,11 +272,6 @@ class ProcthorObjectRecord:
     The number of the room the object stands in.
     """
 
-    pose: UnityPose
-    """
-    Where the object stands in the house.
-    """
-
     children: tuple[ProcthorObjectRecord, ...]
     """
     The objects that stand on or in this one.
@@ -560,20 +285,10 @@ class ProcthorObjectRecord:
         """
         identifier = payload[ProcthorJsonKey.IDENTIFIER]
         type_name, *segments = identifier.split("|")
-        position = payload[ProcthorJsonKey.POSITION]
-        rotation = payload[ProcthorJsonKey.ROTATION]
         return cls(
             type_name=type_name,
             identifier=identifier,
             room_number=next(int(segment) for segment in segments if segment.isdigit()),
-            pose=UnityPose(
-                x=position[ProcthorJsonKey.X],
-                y=position[ProcthorJsonKey.Y],
-                z=position[ProcthorJsonKey.Z],
-                rotation_x=rotation[ProcthorJsonKey.X],
-                rotation_y=rotation[ProcthorJsonKey.Y],
-                rotation_z=rotation[ProcthorJsonKey.Z],
-            ),
             children=tuple(
                 cls.from_json(payload=child)
                 for child in payload.get(ProcthorJsonKey.CHILDREN, ())
@@ -602,28 +317,17 @@ class ProcthorRoomRecord:
     The number the objects in this room name in their identifiers.
     """
 
-    center: UnityPose
-    """
-    The mean of the corners of the floor.
-    """
-
     @classmethod
     def from_json(cls, *, payload: dict[str, Any]) -> ProcthorRoomRecord:
         """
         :param payload: A room of a ProcTHOR house.
         :return: The record of the room.
         """
-        corners = payload[ProcthorJsonKey.FLOOR_POLYGON]
         identifier = payload[ProcthorJsonKey.IDENTIFIER]
         return cls(
             type_name=payload[ProcthorJsonKey.ROOM_TYPE],
             identifier=identifier,
             room_number=int(identifier.split("|")[-1]),
-            center=UnityPose(
-                x=sum(corner[ProcthorJsonKey.X] for corner in corners) / len(corners),
-                y=sum(corner[ProcthorJsonKey.Y] for corner in corners) / len(corners),
-                z=sum(corner[ProcthorJsonKey.Z] for corner in corners) / len(corners),
-            ),
         )
 
 
@@ -632,7 +336,8 @@ class ProcthorRoomRecord:
 class MeshlessProcthorWorldSource(WorldSource):
     """
     A ProcTHOR house that becomes a world of rooms, furniture and objects without
-    geometry.
+    geometry. Every object that is neither modeled, furniture nor non-interactive is
+    described as an object that lies where it is found.
     """
 
     name: str
@@ -658,54 +363,29 @@ class MeshlessProcthorWorldSource(WorldSource):
             for index, line in enumerate(lines):
                 yield cls(name=f"house_{index}", house=json.loads(line))
 
+    @staticmethod
+    def read_annotation_classes(*, base: type) -> dict[str, type]:
+        """
+        :param base: The class every returned annotation derives from.
+        :return: The annotations of that kind that the semantic digital twin defines, by
+            class name.
+        """
+        return {
+            name: annotation_class
+            for name, annotation_class in inspect.getmembers(
+                semantic_annotations, inspect.isclass
+            )
+            if issubclass(annotation_class, base)
+            and annotation_class.__module__ == semantic_annotations.__name__
+        }
+
     @classproperty
     @memoize
     def modeled_annotation_classes(cls) -> dict[str, type[HasRootBody]]:
         """
         The annotation of the semantic digital twin that models each ProcTHOR type it
-        can.
+        can, which is the annotation of the same name unless the type is renamed.
         """
-        same_name = (
-            Apple,
-            Bottle,
-            Book,
-            Bowl,
-            Bread,
-            Chair,
-            CoffeeMachine,
-            CoffeeTable,
-            Cloth,
-            CounterTop,
-            Cup,
-            Desk,
-            DiningTable,
-            Dresser,
-            Fork,
-            Fridge,
-            Kettle,
-            Knife,
-            Lettuce,
-            Microwave,
-            Mug,
-            Pan,
-            Pen,
-            Pencil,
-            Plate,
-            Pot,
-            Potato,
-            SideTable,
-            Sink,
-            Sofa,
-            SoapBottle,
-            Spoon,
-            SprayBottle,
-            Statue,
-            Toaster,
-            Tomato,
-            Vase,
-            WashingMachine,
-            WineBottle,
-        )
         renamed: dict[str, type[HasRootBody]] = {
             RenamedProcthorType.ARM_CHAIR: Armchair,
             RenamedProcthorType.GARBAGE_CAN: TrashCan,
@@ -714,99 +394,49 @@ class MeshlessProcthorWorldSource(WorldSource):
             RenamedProcthorType.SALT_SHAKER: SaltContainer,
             RenamedProcthorType.DISH_SPONGE: Sponge,
         }
-        return {
-            annotation_class.__name__: annotation_class
-            for annotation_class in same_name
-        } | renamed
+        return cls.read_annotation_classes(base=HasRootBody) | renamed
 
     @classproperty
     @memoize
-    def room_annotation_classes(
-        cls,
-    ) -> dict[str, type[Kitchen | Bedroom | LivingRoom | Bathroom]]:
+    def room_annotation_classes(cls) -> dict[str, type[Room]]:
         """
         The annotation of each kind of room a ProcTHOR house has.
         """
-        return {
-            room_class.__name__: room_class
-            for room_class in (Kitchen, Bedroom, LivingRoom, Bathroom)
-        }
-
-    @classproperty
-    @memoize
-    def normalized_described_type_names(cls) -> dict[str, str]:
-        """
-        ProcTHOR type spellings replaced before naming described objects.
-        """
-        return {DescribedObjectType.BASKETBALL: NormalizedDescribedTypeName.BASKETBALL}
+        return cls.read_annotation_classes(base=Room)
 
     def create_world(self) -> World:
         """
         :return: A world with the rooms of the house, each with a floor, and below the
             floors the furniture and objects the robot can act on.
-        :raises UnknownProcthorType: If the house holds a type that has no mapping.
+        :raises UnknownProcthorType: If a room of the house has no annotation.
         """
-        rooms = {
-            room.room_number: room
-            for room in (
-                ProcthorRoomRecord.from_json(payload=payload)
-                for payload in self.house[ProcthorJsonKey.ROOMS]
-            )
-        }
-        records = [
-            ProcthorObjectRecord.from_json(payload=payload)
-            for payload in self.house[ProcthorJsonKey.OBJECTS]
+        rooms = [
+            ProcthorRoomRecord.from_json(payload=payload)
+            for payload in self.house[ProcthorJsonKey.ROOMS]
         ]
-        self.require_mapped_types(rooms=list(rooms.values()), records=records)
-        root_body = Body(name=PrefixedName(self.name))
-        world = World()
-        with world.modify_world():
-            world.add_body(root_body)
-            floor_bodies = {
-                number: self.add_room(world=world, room=room, root_body=root_body)
-                for number, room in rooms.items()
-            }
-            for record in records:
-                self.add_object(
-                    world=world,
-                    record=record,
-                    parent_body=floor_bodies[record.room_number],
-                    parent_pose=rooms[record.room_number].center,
-                )
-        return world
-
-    def require_mapped_types(
-        self, *, rooms: list[ProcthorRoomRecord], records: list[ProcthorObjectRecord]
-    ) -> None:
-        """
-        Check the house before any of it is added to a world, since a world that raises
-        in the middle of a modification is left half built.
-
-        :param rooms: The rooms of the house.
-        :param records: The top-level objects of the house.
-        :raises UnknownProcthorType: If a room or an object the robot acts on has a type
-            that has no mapping.
-        """
         for room in rooms:
             if room.type_name not in self.room_annotation_classes:
                 raise UnknownProcthorType(
                     type_name=room.type_name, entity_identifier=room.identifier
                 )
-        self.require_mapped_object_types(records=records)
-
-    def require_mapped_object_types(
-        self, *, records: Sequence[ProcthorObjectRecord]
-    ) -> None:
-        """
-        :param records: Objects of the house, whose children are checked too.
-        :raises UnknownProcthorType: If an object the robot acts on has a type that has
-            no mapping.
-        """
-        for record in records:
-            if record.type_name in NonInteractiveProcthorType:
-                continue
-            self.find_annotation_factory(record=record)
-            self.require_mapped_object_types(records=record.children)
+        root_body = Body(name=PrefixedName(self.name))
+        world = World()
+        with world.modify_world():
+            world.add_body(root_body)
+            floor_bodies = {
+                room.room_number: self.add_room(
+                    world=world, room=room, root_body=root_body
+                )
+                for room in rooms
+            }
+            for payload in self.house[ProcthorJsonKey.OBJECTS]:
+                record = ProcthorObjectRecord.from_json(payload=payload)
+                self.add_object(
+                    world=world,
+                    record=record,
+                    parent_body=floor_bodies[record.room_number],
+                )
+        return world
 
     def add_room(
         self, *, world: World, room: ProcthorRoomRecord, root_body: Body
@@ -820,10 +450,7 @@ class MeshlessProcthorWorldSource(WorldSource):
         :return: The body of the floor of the room.
         """
         floor_body = self.add_body(
-            world=world,
-            name=f"{room.identifier}|floor",
-            parent_body=root_body,
-            parent_T_body=room.center.world_transform,
+            world=world, name=f"{room.identifier}|floor", parent_body=root_body
         )
         floor = Floor(root=floor_body)
         world.add_semantic_annotation(floor)
@@ -833,63 +460,41 @@ class MeshlessProcthorWorldSource(WorldSource):
         return floor_body
 
     def add_object(
-        self,
-        *,
-        world: World,
-        record: ProcthorObjectRecord,
-        parent_body: Body,
-        parent_pose: UnityPose,
+        self, *, world: World, record: ProcthorObjectRecord, parent_body: Body
     ) -> None:
         """
         Add an object and the objects on it to a world, unless the robot never acts on
         its type.
 
         :param world: The world, which is being modified.
-        :param record: The object to add, of a mapped type.
+        :param record: The object to add.
         :param parent_body: The body the object is attached to.
-        :param parent_pose: Where that body stands in the house.
         """
         if record.type_name in NonInteractiveProcthorType:
             return
         body = self.add_body(
-            world=world,
-            name=record.identifier,
-            parent_body=parent_body,
-            parent_T_body=parent_pose.world_transform.inverse()
-            @ record.pose.world_transform,
+            world=world, name=record.identifier, parent_body=parent_body
         )
         world.add_semantic_annotation(
             self.find_annotation_factory(record=record)(root=body)
         )
         for child in record.children:
-            self.add_object(
-                world=world, record=child, parent_body=body, parent_pose=record.pose
-            )
+            self.add_object(world=world, record=child, parent_body=body)
 
     @staticmethod
-    def add_body(
-        *,
-        world: World,
-        name: str,
-        parent_body: Body,
-        parent_T_body: HomogeneousTransformationMatrix,
-    ) -> Body:
+    def add_body(*, world: World, name: str, parent_body: Body) -> Body:
         """
         Add a body to a world, fixed to another body.
 
         :param world: The world, which is being modified.
         :param name: The name of the new body.
         :param parent_body: The body the new body is fixed to.
-        :param parent_T_body: The pose of the new body relative to the parent body.
         :return: The new body.
         """
         body = Body(name=PrefixedName(name))
         world.add_connection(
             FixedConnection.create_with_dofs(
-                world=world,
-                parent=parent_body,
-                child=body,
-                parent_T_connection_expression=parent_T_body,
+                world=world, parent=parent_body, child=body
             )
         )
         return body
@@ -900,28 +505,25 @@ class MeshlessProcthorWorldSource(WorldSource):
         """
         :param record: An object of the house.
         :return: What makes the annotation of the object's body from the body: the class
-            that models the type, or a description in natural language of the type where
-            nothing models it.
-        :raises UnknownProcthorType: If the type has no mapping.
+            that models the type, a description in natural language of a place, or a
+            typed description of an object.
         """
         type_name = record.type_name
         if type_name in self.modeled_annotation_classes:
             return self.modeled_annotation_classes[type_name]
-        holds_objects = type_name == DescribedObjectType.BOX and any(
+        holds_objects = type_name == SpelledProcthorType.BOX and any(
             child.type_name not in NonInteractiveProcthorType
             for child in record.children
         )
         if holds_objects or type_name in DescribedFurnitureType:
             return partial(NaturalLanguageDescription, description=type_name)
-        if type_name in DescribedObjectType:
-            display_name = self.normalized_described_type_names.get(
-                type_name, type_name
-            )
-            return partial(
-                NaturalLanguageWithTypeDescription,
-                description=display_name,
-                type_description=display_name,
-            )
-        raise UnknownProcthorType(
-            type_name=type_name, entity_identifier=record.identifier
+        display_name = (
+            NormalizedDescribedTypeName.BASKETBALL
+            if type_name == SpelledProcthorType.BASKETBALL
+            else type_name
+        )
+        return partial(
+            NaturalLanguageWithTypeDescription,
+            description=display_name,
+            type_description=display_name,
         )

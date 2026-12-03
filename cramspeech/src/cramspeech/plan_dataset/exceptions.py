@@ -19,30 +19,29 @@ if TYPE_CHECKING:
 @dataclass(kw_only=True)
 class UnknownProcthorType(DataclassException):
     """
-    Raised when a ProcTHOR house holds an object or room of a type that is neither
-    mapped to an annotation nor listed as non-interactive.
+    Raised when a ProcTHOR house holds a room of a kind that has no annotation.
     """
 
     type_name: str
     """
-    The ProcTHOR type that has no mapping.
+    The ProcTHOR room kind that has no annotation.
     """
 
     entity_identifier: str
     """
-    The identifier of the object or room of that type.
+    The identifier of the room of that kind.
     """
 
     def error_message(self) -> str:
         return (
-            f"{self.entity_identifier} has the ProcTHOR type {self.type_name}, which "
-            f"has no mapping."
+            f"{self.entity_identifier} has the ProcTHOR room kind {self.type_name}, "
+            f"which has no annotation."
         )
 
     def suggest_correction(self) -> str:
         return (
-            f"Map {self.type_name} to an annotation class, or list it as a "
-            f"non-interactive type if the robot never acts on it."
+            f"Define a room annotation named {self.type_name} in the semantic "
+            f"digital twin."
         )
 
 

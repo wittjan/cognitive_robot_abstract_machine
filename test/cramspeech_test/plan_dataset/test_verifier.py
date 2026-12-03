@@ -12,35 +12,16 @@ from random import Random
 
 import pytest
 from cramspeech.plan_dataset.plan_language import (
-    PlanStep,
-    CloseStep,
-    CountObjectsStep,
-    CountPeopleStep,
-    FindObjectStep,
-    FindOutStep,
-    FindPersonStep,
-    FollowStep,
     GiveStep,
-    GuideStep,
     NavigateToLocationStep,
-    NavigateToPersonStep,
     ObjectSuperlative,
-    OpenStep,
     PersonFeature,
     PersonName,
     PickUpStep,
     PlaceStep,
-    PlanKeyword,
-    SayStep,
-    SayToken,
 )
 from cramspeech.plan_dataset.scene import (
     GeneralPurposeServiceRobotScene,
-    RoomKind,
-    SceneObject,
-    ScenePlace,
-    SceneReader,
-    SceneRoom,
 )
 from cramspeech.plan_dataset.state import (
     Color,
@@ -53,11 +34,7 @@ from cramspeech.plan_dataset.state import (
     SituationKind,
     SituationPerturber,
 )
-from cramspeech.plan_dataset.verifier import (
-    GoalSpecification,
-    PlanVerifier,
-    VerificationFailureKind,
-)
+from cramspeech.plan_dataset.verifier import PlanVerifier, VerificationFailureKind
 from typing_extensions import Any
 
 from ..dataset.dataset_files import CommandPlanFile
@@ -82,7 +59,7 @@ def test_giving_an_object_the_robot_does_not_hold_fails(
         scene=house_context.scene,
         truth_state=house_context.truth_state,
         map_state=house_context.map_state,
-        goals=(),
+        named_entity_identifiers=(frozenset({give.object_name}),),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers,
     )
 
@@ -103,7 +80,7 @@ def test_picking_up_an_object_away_from_its_place_fails(
         scene=house_context.scene,
         truth_state=house_context.truth_state,
         map_state=house_context.map_state,
-        goals=(),
+        named_entity_identifiers=(frozenset({pick_up.object_name}),),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers,
     )
 
@@ -126,7 +103,7 @@ def test_naming_an_identifier_the_prompt_did_not_show_fails(
         scene=house_context.scene,
         truth_state=house_context.truth_state,
         map_state=house_context.map_state,
-        goals=(),
+        named_entity_identifiers=(frozenset({place_identifier}),),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers
         - {place_identifier},
     )
@@ -159,7 +136,9 @@ def test_picking_up_an_object_from_a_closed_container_fails(
         scene=house_context.scene,
         truth_state=house_context.truth_state,
         map_state=house_context.map_state,
-        goals=(),
+        named_entity_identifiers=(
+            frozenset({container_identifier, hidden_identifier}),
+        ),
         revealed_entity_identifiers=house_context.revealed_entity_identifiers
         | {hidden_identifier},
     )
@@ -190,7 +169,7 @@ def test_picking_up_by_an_identifier_the_map_places_elsewhere_fails(
             | {"mug_1": "shelf_1"},
         ),
         map_state=household.map_state,
-        goals=(),
+        named_entity_identifiers=(frozenset({"shelf_1", "mug_1"}),),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -219,7 +198,7 @@ def test_picking_up_by_identifier_where_the_plan_put_the_object_verifies(
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=(),
+        named_entity_identifiers=(frozenset({"kitchen_table_1", "mug_1", "shelf_1"}),),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -264,33 +243,17 @@ def test_open_find_pick_up_close_place_and_chained_give_verify(
         (
             'navigate(location="fridge_1")',
             'open(location="fridge_1")',
-            'find(object="yellow apple")',
-            'pick_up(object="yellow apple")',
+            'find(object="apple")',
+            'pick_up(object="apple")',
             'close(location="fridge_1")',
             'navigate(location="kitchen_table_1")',
-            'place(object="yellow apple", location="kitchen_table_1")',
+            'place(object="apple", location="kitchen_table_1")',
             "",
             'navigate(location="kitchen_table_1")',
-            'pick_up(object="yellow apple")',
+            'pick_up(object="apple")',
             'navigate(person="operator")',
-            'give(object="yellow apple", person="operator")',
+            'give(object="apple", person="operator")',
         )
-    )
-    goals = (
-        GoalSpecification(
-            action=PlaceStep,
-            accepted_arguments={
-                PlanKeyword.OBJECT: frozenset({"apple_2"}),
-                PlanKeyword.LOCATION: frozenset({"kitchen_table_1"}),
-            },
-        ),
-        GoalSpecification(
-            action=GiveStep,
-            accepted_arguments={
-                PlanKeyword.OBJECT: frozenset({"apple_2"}),
-                PlanKeyword.PERSON: frozenset({PersonName.OPERATOR}),
-            },
-        ),
     )
 
     result = PlanVerifier().verify_plan(
@@ -298,68 +261,49 @@ def test_open_find_pick_up_close_place_and_chained_give_verify(
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=goals,
+        named_entity_identifiers=(
+            frozenset({"fridge_1", "apple_2", "kitchen_table_1"}),
+            frozenset({"kitchen_table_1", "apple_2", PersonName.OPERATOR}),
+        ),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
     assert result.is_verified
 
 
-def test_open_goal_allows_keeping_target_container_open(
+def test_a_command_may_leave_open_the_container_its_last_step_opens(
     household: HouseholdScenario,
 ) -> None:
     """
-    A plan whose goal is to open a container satisfies verification without reclosing
-    it.
+    A plan whose command ends with opening a container verifies without reclosing it.
     """
     result = PlanVerifier().verify_plan(
         plan_text='navigate(location="fridge_1")\nopen(location="fridge_1")',
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=(
-            GoalSpecification(
-                action=OpenStep,
-                accepted_arguments={PlanKeyword.LOCATION: frozenset({"fridge_1"})},
-            ),
-        ),
+        named_entity_identifiers=(frozenset({"fridge_1"}),),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
     assert result.is_verified
 
 
-def test_find_with_category_color_and_superlative_verifies(
+def test_find_with_category_and_superlative_verifies(
     household: HouseholdScenario,
 ) -> None:
     """
-    Object search matches CRAM ontology categories, colors, and superlatives.
+    Object search matches CRAM ontology categories and superlatives.
     """
     plan_text = "\n".join(
         (
             'navigate(location="kitchen_table_1")',
             'find(object="fruit", superlative="biggest")',
-            'find(object="red apple")',
-            'pick_up(object="red apple")',
+            'find(object="apple")',
+            'pick_up(object="apple")',
             'navigate(person="operator")',
-            'give(object="red apple", person="operator")',
+            'give(object="apple", person="operator")',
         )
-    )
-    goals = (
-        GoalSpecification(
-            action=FindObjectStep,
-            accepted_arguments={
-                PlanKeyword.OBJECT: frozenset({"apple_1"}),
-                PlanKeyword.SUPERLATIVE: frozenset({ObjectSuperlative.BIGGEST}),
-            },
-        ),
-        GoalSpecification(
-            action=GiveStep,
-            accepted_arguments={
-                PlanKeyword.OBJECT: frozenset({"apple_1"}),
-                PlanKeyword.PERSON: frozenset({PersonName.OPERATOR}),
-            },
-        ),
     )
 
     result = PlanVerifier().verify_plan(
@@ -367,7 +311,9 @@ def test_find_with_category_color_and_superlative_verifies(
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=goals,
+        named_entity_identifiers=(
+            frozenset({"kitchen_table_1", "apple_1", PersonName.OPERATOR}),
+        ),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -380,6 +326,8 @@ def test_count_find_out_and_say_result_verify_across_commands(
     """
     Counting by category and inspecting a discovered person feature produce results that
     subsequent say steps speak cleanly.
+
+    The counted words name no entity.
     """
     plan_text = "\n".join(
         (
@@ -395,30 +343,16 @@ def test_count_find_out_and_say_result_verify_across_commands(
             'say(text="<result>")',
         )
     )
-    goals = (
-        GoalSpecification(
-            action=CountObjectsStep,
-            accepted_arguments={PlanKeyword.OBJECT: frozenset({"drinking containers"})},
-        ),
-        GoalSpecification(
-            action=FindOutStep,
-            accepted_arguments={
-                PlanKeyword.PERSON: frozenset({"alice"}),
-                PlanKeyword.FEATURE: frozenset({PersonFeature.POSE}),
-            },
-        ),
-        GoalSpecification(
-            action=SayStep,
-            accepted_arguments={PlanKeyword.TEXT: frozenset({SayToken.RESULT})},
-        ),
-    )
 
     result = PlanVerifier().verify_plan(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=goals,
+        named_entity_identifiers=(
+            frozenset({"kitchen_1", PersonName.OPERATOR}),
+            frozenset({"living_room_1", "alice", PersonName.OPERATOR}),
+        ),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -436,41 +370,19 @@ def test_count_people_follow_guide_and_speech_verify(
         (
             'navigate(location="living_room_1")',
             'count(person="waving persons")',
+            'navigate(person="operator")',
             'say(text="<result>")',
+            'navigate(location="living_room_1")',
             'find(person="waving person")',
             'navigate(person="waving person")',
             'guide(person="waving person", destination="office_1")',
             'say(text="<greeting>")',
             "",
             'navigate(location="bedroom_1")',
-            'find(person="lying person pointing to the left")',
-            'follow(person="lying person pointing to the left", destination="kitchen_1")',
+            'find(person="lying person")',
+            'follow(person="lying person", destination="kitchen_1")',
             'say(text="We arrived in the kitchen.")',
         )
-    )
-    goals = (
-        GoalSpecification(
-            action=CountPeopleStep,
-            accepted_arguments={PlanKeyword.PERSON: frozenset({"waving persons"})},
-        ),
-        GoalSpecification(
-            action=GuideStep,
-            accepted_arguments={
-                PlanKeyword.PERSON: frozenset({"charlie"}),
-                PlanKeyword.DESTINATION: frozenset({"office_1"}),
-            },
-        ),
-        GoalSpecification(
-            action=FollowStep,
-            accepted_arguments={
-                PlanKeyword.PERSON: frozenset({"bob"}),
-                PlanKeyword.DESTINATION: frozenset({"kitchen_1"}),
-            },
-        ),
-        GoalSpecification(
-            action=SayStep,
-            accepted_arguments={PlanKeyword.TEXT: frozenset({SayToken.GREETING})},
-        ),
     )
 
     result = PlanVerifier().verify_plan(
@@ -478,7 +390,10 @@ def test_count_people_follow_guide_and_speech_verify(
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=goals,
+        named_entity_identifiers=(
+            frozenset({"living_room_1", "charlie", "office_1", PersonName.OPERATOR}),
+            frozenset({"bedroom_1", "bob", "kitchen_1"}),
+        ),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -503,19 +418,16 @@ def test_sequential_find_person_overwrites_earlier_binding(
             'follow(person="person")',
         )
     )
-    goals = (
-        GoalSpecification(
-            action=FollowStep,
-            accepted_arguments={PlanKeyword.PERSON: frozenset({"bob"})},
-        ),
-    )
 
     result = PlanVerifier().verify_plan(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=goals,
+        named_entity_identifiers=(
+            frozenset({"living_room_1", "alice"}),
+            frozenset({"bedroom_1", "bob"}),
+        ),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -524,27 +436,25 @@ def test_sequential_find_person_overwrites_earlier_binding(
 
 def test_blue_shirt_does_not_match_blue_t_shirt(household: HouseholdScenario) -> None:
     """
-    Searching for ``blue shirt`` never matches a person wearing a ``blue t shirt``.
+    Searching for a person wearing a blue shirt never finds a person wearing a blue t
+    shirt.
     """
     mismatch = PlanVerifier().verify_plan(
-        plan_text='navigate(location="living_room_1")\nfind(person="blue shirt")',
+        plan_text='navigate(location="living_room_1")\n'
+        'find(person="person wearing a blue shirt")',
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=(),
+        named_entity_identifiers=(frozenset({"living_room_1"}),),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
     match = PlanVerifier().verify_plan(
-        plan_text='navigate(location="living_room_1")\nfind(person="blue t-shirt")',
+        plan_text='navigate(location="living_room_1")\n'
+        'find(person="person wearing a blue t shirt")',
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=(
-            GoalSpecification(
-                action=FindPersonStep,
-                accepted_arguments={PlanKeyword.PERSON: frozenset({"alice"})},
-            ),
-        ),
+        named_entity_identifiers=(frozenset({"living_room_1", "alice"}),),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -581,17 +491,9 @@ def test_moving_an_object_verifies_on_a_house_and_the_kitchen(
                 f'navigate(location="{target_surface}")',
                 f'place(object="{chosen.label}", location="{target_surface}")',
                 f'count(object="{chosen.label}")',
+                'navigate(person="operator")',
                 'say(text="<result>")',
             )
-        )
-        goals = (
-            GoalSpecification(
-                action=PlaceStep,
-                accepted_arguments={
-                    PlanKeyword.OBJECT: frozenset({chosen.identifier}),
-                    PlanKeyword.LOCATION: frozenset({target_surface}),
-                },
-            ),
         )
 
         result = PlanVerifier().verify_plan(
@@ -599,11 +501,126 @@ def test_moving_an_object_verifies_on_a_house_and_the_kitchen(
             scene=context.scene,
             truth_state=context.truth_state,
             map_state=context.map_state,
-            goals=goals,
+            named_entity_identifiers=(
+                frozenset(
+                    {
+                        chosen.place_identifier,
+                        chosen.identifier,
+                        target_surface,
+                        PersonName.OPERATOR,
+                    }
+                ),
+            ),
             revealed_entity_identifiers=context.revealed_entity_identifiers,
         )
 
         assert result.is_verified
+
+
+# %% plans that act on what the command does not name
+@pytest.mark.parametrize(
+    ("plan_text", "named_identifiers"),
+    [
+        ('navigate(location="kitchen_table_1")', {"kitchen_1"}),
+        (
+            'navigate(location="kitchen_table_1")\npick_up(object="mug_1")',
+            {"kitchen_table_1", "apple_1"},
+        ),
+        (
+            'navigate(location="living_room_1")\nfind(person="alice")',
+            {"living_room_1"},
+        ),
+        (
+            'navigate(person="operator")\nguide(person="operator", destination="office_1")',
+            set(),
+        ),
+    ],
+    ids=["location", "object", "person", "destination"],
+)
+def test_acting_on_an_entity_the_command_does_not_name_fails(
+    plan_text: str, named_identifiers: set[str], household: HouseholdScenario
+) -> None:
+    """
+    A step whose resolved location, object, person or destination is no identifier its
+    command names fails, although every identifier is revealed and every precondition
+    holds.
+    """
+    result = PlanVerifier().verify_plan(
+        plan_text=plan_text,
+        scene=household.scene,
+        truth_state=household.truth_state,
+        map_state=household.map_state,
+        named_entity_identifiers=(frozenset(named_identifiers),),
+        revealed_entity_identifiers=household.revealed_entity_identifiers,
+    )
+
+    assert result.failure_kind is VerificationFailureKind.UNNAMED_ENTITY
+
+
+@pytest.mark.parametrize(
+    ("plan_text", "named_identifiers"),
+    [
+        ('navigate(location="kitchen_table_1")\nfind(object="apple")', {"apple_1"}),
+        (
+            'navigate(location="living_room_1")\nfind(person="person")',
+            {"alice"},
+        ),
+        (
+            'navigate(location="kitchen_table_1")\ncount(object="fruits")',
+            {"kitchen_1"},
+        ),
+        (
+            'navigate(location="living_room_1")\ncount(person="people")',
+            {"alice"},
+        ),
+        (
+            'navigate(location="kitchen_1")\nfind(object="apple")\nfind(object="mug")',
+            {"kitchen_1", "apple_1", "mug_1"},
+        ),
+    ],
+    ids=[
+        "find object",
+        "find person",
+        "count objects",
+        "count people",
+        "find where an earlier find left the robot",
+    ],
+)
+def test_looking_where_the_command_names_no_location_fails(
+    plan_text: str, named_identifiers: set[str], household: HouseholdScenario
+) -> None:
+    """
+    A find or count step fails while the robot stands at a location its command does not
+    name, as when an earlier find has taken the robot to another place.
+    """
+    result = PlanVerifier().verify_plan(
+        plan_text=plan_text,
+        scene=household.scene,
+        truth_state=household.truth_state,
+        map_state=household.map_state,
+        named_entity_identifiers=(frozenset(named_identifiers),),
+        revealed_entity_identifiers=household.revealed_entity_identifiers,
+    )
+
+    assert result.failure_kind is VerificationFailureKind.UNNAMED_ENTITY
+
+
+def test_each_command_may_act_only_on_what_it_names(
+    household: HouseholdScenario,
+) -> None:
+    """
+    An entity the first command names is no entity the second command may act on.
+    """
+    result = PlanVerifier().verify_plan(
+        plan_text='navigate(location="kitchen_1")\n\nnavigate(location="kitchen_1")',
+        scene=household.scene,
+        truth_state=household.truth_state,
+        map_state=household.map_state,
+        named_entity_identifiers=(frozenset({"kitchen_1"}), frozenset()),
+        revealed_entity_identifiers=household.revealed_entity_identifiers,
+    )
+
+    assert result.failure_kind is VerificationFailureKind.UNNAMED_ENTITY
 
 
 # %% plans that break a precondition
@@ -675,16 +692,20 @@ def test_moving_an_object_verifies_on_a_house_and_the_kitchen(
             VerificationFailureKind.PERSON_NOT_FOUND,
         ),
         (
-            'say(text="<result>")',
+            'navigate(person="operator")\nsay(text="<result>")',
             VerificationFailureKind.MISSING_RESULT,
         ),
         (
-            'navigate(location="kitchen_1")\ncount(object="mug")\nsay(text="<result>")\nsay(text="<result>")',
+            'navigate(location="kitchen_1")\ncount(object="mug")\nnavigate(person="operator")\nsay(text="<result>")\nsay(text="<result>")',
             VerificationFailureKind.MISSING_RESULT,
         ),
         (
-            'say(text="   ")',
-            VerificationFailureKind.EMPTY_SPEECH,
+            'say(text="<greeting>")',
+            VerificationFailureKind.NO_LISTENER,
+        ),
+        (
+            'navigate(person="operator")\nnavigate(location="kitchen_table_1")\nsay(text="hello")',
+            VerificationFailureKind.NO_LISTENER,
         ),
         (
             'navigate(location="kitchen_table_1")\npick_up(object="apple")',
@@ -715,7 +736,7 @@ def test_moving_an_object_verifies_on_a_house_and_the_kitchen(
             VerificationFailureKind.UNREVEALED_ENTITY,
         ),
         (
-            'navigate(location="fridge_1")\nopen(location="fridge_1")\nfind(object="yellow apple")\npick_up(object="apple_2")\nclose(location="fridge_1")',
+            'navigate(location="fridge_1")\nopen(location="fridge_1")\nfind(object="apple")\npick_up(object="apple_2")\nclose(location="fridge_1")',
             VerificationFailureKind.UNREVEALED_ENTITY,
         ),
         (
@@ -734,15 +755,15 @@ def test_a_broken_precondition_fails_with_its_kind(
     household: HouseholdScenario,
 ) -> None:
     """
-    Precondition, discovery, and anti-clairvoyance violations report the exact
-    :class:`VerificationFailureKind`.
+    Precondition, discovery, and anti-clairvoyance violations of a command that names
+    every entity of the household report the exact :class:`VerificationFailureKind`.
     """
     result = PlanVerifier().verify_plan(
         plan_text=plan_text,
         scene=household.scene,
         truth_state=household.truth_state,
         map_state=household.map_state,
-        goals=(),
+        named_entity_identifiers=(household.entity_identifiers,),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
@@ -773,7 +794,6 @@ def test_spoken_phrase_place_and_give_without_prior_find_fail(
             if key != "apple_1"
         },
         open_containers=household.truth_state.open_containers,
-        object_colors=household.truth_state.object_colors,
         people=household.truth_state.people,
     )
 
@@ -782,39 +802,11 @@ def test_spoken_phrase_place_and_give_without_prior_find_fail(
         scene=household.scene,
         truth_state=holding_state,
         map_state=holding_state,
-        goals=(),
+        named_entity_identifiers=(household.entity_identifiers,),
         revealed_entity_identifiers=household.revealed_entity_identifiers,
     )
 
     assert result.failure_kind is VerificationFailureKind.OBJECT_NOT_DISCOVERED
-
-
-def test_missing_required_superlative_fails_goal_satisfaction(
-    household: HouseholdScenario,
-) -> None:
-    """
-    Finding an object without the required superlative fails goal satisfaction.
-    """
-    goals = (
-        GoalSpecification(
-            action=FindObjectStep,
-            accepted_arguments={
-                PlanKeyword.OBJECT: frozenset({"apple_1"}),
-                PlanKeyword.SUPERLATIVE: frozenset({ObjectSuperlative.BIGGEST}),
-            },
-        ),
-    )
-
-    result = PlanVerifier().verify_plan(
-        plan_text='navigate(location="kitchen_table_1")\nfind(object="apple")',
-        scene=household.scene,
-        truth_state=household.truth_state,
-        map_state=household.map_state,
-        goals=goals,
-        revealed_entity_identifiers=household.revealed_entity_identifiers,
-    )
-
-    assert result.failure_kind is VerificationFailureKind.GOAL_NOT_SATISFIED
 
 
 # %% vocabulary parity
@@ -868,7 +860,7 @@ def test_robokudo_gpsr_vocabulary_parity() -> None:
 
 def test_official_command_generator_vocabulary_parity() -> None:
     """
-    Descriptor matching, object superlatives, clothing, and person features accept every
+    Descriptor matching, object superlatives, clothing, and person features use every
     term from the official RoboCup@Home CommandGenerator when available locally.
     """
     generator_path = (
@@ -932,11 +924,12 @@ def test_official_command_generator_vocabulary_parity() -> None:
             person.matches_descriptor(descriptor=phrase) for person in sample_people
         ), phrase
 
-    for item_phrase in (*literals["clothe_list"], *literals["clothes_list"]):
-        assert any(
-            person.matches_descriptor(descriptor=f"blue {item_phrase}")
-            for person in sample_people
-        ), item_phrase
+    for item, singular_item, plural_item in zip(
+        ClothingItem, literals["clothe_list"], literals["clothes_list"]
+    ):
+        description = PersonState.describe_clothing(color=Color.BLUE, item=item)
+        assert description.singular.endswith(f" blue {singular_item}")
+        assert description.plural == f"people wearing blue {plural_item}"
 
     assert set(Color) == set(literals["color_list"])
     assert set(ObjectSuperlative) == set(literals["object_comp_list"])
@@ -944,43 +937,6 @@ def test_official_command_generator_vocabulary_parity() -> None:
 
 
 # %% official GPSR commands
-@dataclass(frozen=True, kw_only=True)
-class GoalExample:
-    """
-    A goal written as the call that meets it, with the identifiers resolved.
-    """
-
-    call: str
-    """
-    The call whose action and arguments the goal accepts.
-    """
-
-    robot_location: str | None = None
-    """
-    Where the robot must stand when it carries the call out, or none if anywhere.
-    """
-
-    person_beside_robot: str | None = None
-    """
-    Who must stand beside the robot when it carries the call out, or none if nobody.
-    """
-
-    def to_goal_specification(self) -> GoalSpecification:
-        """
-        :return: The goal met by exactly this call.
-        """
-        step = PlanStep.parse_call(line=self.call)
-        return GoalSpecification(
-            action=type(step),
-            accepted_arguments={
-                keyword: frozenset({value})
-                for keyword, value in step.keyword_arguments().items()
-            },
-            robot_location=self.robot_location,
-            person_beside_robot=self.person_beside_robot,
-        )
-
-
 @dataclass(frozen=True, kw_only=True)
 class WrongPlanExample:
     """
@@ -1024,9 +980,10 @@ class CommandPlanExample:
     The calls of the plan, one per line.
     """
 
-    goals: list[GoalExample]
+    named: list[str]
     """
-    What the plan must achieve.
+    The identifiers of the rooms, places, objects and people the instruction names,
+    which the plan may therefore act on.
     """
 
     wrong_plans: list[WrongPlanExample]
@@ -1043,7 +1000,6 @@ class CommandPlanExample:
         return cls(
             **data
             | {
-                "goals": [GoalExample(**goal) for goal in data["goals"]],
                 "wrong_plans": [
                     WrongPlanExample(
                         plan=wrong_plan["plan"],
@@ -1069,7 +1025,7 @@ class CommandPlanExample:
                 scene=household.scene,
                 truth_state=household.truth_state,
                 map_state=household.map_state,
-                goals=tuple(goal.to_goal_specification() for goal in self.goals),
+                named_entity_identifiers=(frozenset(self.named),),
                 revealed_entity_identifiers=household.revealed_entity_identifiers
                 | frozenset(self.spoken_names),
             )

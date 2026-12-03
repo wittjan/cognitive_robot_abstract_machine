@@ -252,8 +252,7 @@ def test_the_model_reads_the_prompt_it_was_trained_on(
             utterance_style=UtteranceStyle.OFFICIAL,
             instruction=instruction,
             plan=plan,
-            goals=(),
-            referenced_entity_identifiers=frozenset(),
+            named_entity_identifiers=(frozenset(),),
         )
     )
 

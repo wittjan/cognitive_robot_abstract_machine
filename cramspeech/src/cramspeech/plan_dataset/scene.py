@@ -12,6 +12,7 @@ from functools import cached_property
 from uuid import UUID
 
 from krrood.code_generation.naming import to_snake_case
+from krrood.entity_query_language.verbalization.morphology import ensure_plural
 from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.datastructures.variables import SpatialVariables
 from semantic_digital_twin.semantic_annotations.mixins import (
@@ -64,6 +65,22 @@ from cramspeech.plan_dataset.exceptions import (
 
 
 # %% scene entities
+class DescriptorObjectWord(StrEnum):
+    """
+    The words that name any object.
+    """
+
+    OBJECT = "object"
+    """
+    Any object, as the official command generator says it.
+    """
+
+    SOMETHING = "something"
+    """
+    Any object, as an operator says it who does not care which.
+    """
+
+
 class RoomKind(StrEnum):
     """
     The kinds of rooms a scene tells apart, with the words a person uses for them.
@@ -176,6 +193,27 @@ class SceneObject(SceneEntity):
     The ontology category labels of the object in snake case.
     """
 
+    @cached_property
+    def spoken_names(self) -> frozenset[str]:
+        """
+        Every word group a person names the object by: any object, its label and its
+        categories, singular and plural.
+        """
+        names = {
+            self.label.casefold(),
+            *(label.replace("_", " ").casefold() for label in self.category_labels),
+        }
+        return frozenset(
+            {*DescriptorObjectWord, *names, *(ensure_plural(name) for name in names)}
+        )
+
+    def matches_words(self, *, words: str) -> bool:
+        """
+        :param words: Spoken words for objects.
+        :return: Whether the words name this object.
+        """
+        return words.casefold() in self.spoken_names
+
 
 @dataclass(kw_only=True)
 class EntityNamer:
@@ -249,8 +287,9 @@ class GeneralPurposeServiceRobotScene:
         default_factory=dict, compare=False
     )
     """
-    The annotation of the world each identifier stands for. Spawned objects, and the room
-    and the floor of a map without rooms, have none.
+    The annotation of the world each identifier stands for.
+
+    Spawned objects, and the room and the floor of a map without rooms, have none.
     """
 
     @cached_property
@@ -261,6 +300,23 @@ class GeneralPurposeServiceRobotScene:
         return frozenset(
             entity.identifier for entity in (*self.rooms, *self.furniture, *self.floors)
         )
+
+    @cached_property
+    def location_rooms(self) -> dict[str, str]:
+        """
+        The identifier of the room of every location, keyed by the location.
+        """
+        return {room.identifier: room.identifier for room in self.rooms} | {
+            place.identifier: place.room_identifier
+            for place in (*self.furniture, *self.floors)
+        }
+
+    @cached_property
+    def objects_by_identifier(self) -> dict[str, SceneObject]:
+        """
+        Every object, keyed by its identifier.
+        """
+        return {scene_object.identifier: scene_object for scene_object in self.objects}
 
     @cached_property
     def label_counts(self) -> Counter[str]:

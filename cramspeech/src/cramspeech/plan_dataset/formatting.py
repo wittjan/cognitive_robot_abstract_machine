@@ -150,36 +150,14 @@ class ChatMessage:
 
 
 @dataclass(frozen=True, kw_only=True)
-class RenderedText:
-    """
-    Formatted prompt text together with every entity identifier it prints.
-    """
-
-    text: str
-    """
-    The formatted text.
-    """
-
-    revealed_entity_identifiers: frozenset[str]
-    """
-    The identifiers printed in :attr:`text`.
-    """
-
-
-@dataclass(frozen=True, kw_only=True)
 class FormattedEpisode:
     """
-    An episode as a chat, with the identifiers the chat shows.
+    An episode as a chat.
     """
 
     messages: tuple[ChatMessage, ...]
     """
     The system prompt, the user's turn and, once answered, the assistant's plan.
-    """
-
-    revealed_entity_identifiers: frozenset[str]
-    """
-    The identifiers the user's turn prints.
     """
 
     def to_json(self) -> dict[str, list[dict[str, str]]]:
@@ -223,18 +201,18 @@ class SingleTurnMapPromptFormatter:
         """
         :param context: The map and its states.
         :param instruction: What the operator says.
-        :return: The chat up to the plan, whose revealed identifiers are exactly the ones
-            the user's turn prints.
+        :return: The chat up to the plan.
         """
-        rendered_user_turn = self.render_user_turn(
-            context=context, instruction=instruction
-        )
         return FormattedEpisode(
             messages=(
                 ChatMessage(role=ChatRole.SYSTEM, content=self.system_prompt),
-                ChatMessage(role=ChatRole.USER, content=rendered_user_turn.text),
-            ),
-            revealed_entity_identifiers=rendered_user_turn.revealed_entity_identifiers,
+                ChatMessage(
+                    role=ChatRole.USER,
+                    content=self.render_user_turn(
+                        context=context, instruction=instruction
+                    ),
+                ),
+            )
         )
 
     def format_episode(self, *, episode: GeneratedEpisode) -> FormattedEpisode:
@@ -255,13 +233,12 @@ class SingleTurnMapPromptFormatter:
             ),
         )
 
-    def render_user_turn(
-        self, *, context: EpisodeContext, instruction: str
-    ) -> RenderedText:
+    def render_user_turn(self, *, context: EpisodeContext, instruction: str) -> str:
         """
         :param context: The map and its states.
         :param instruction: What the operator says.
-        :return: The user's turn with every entity identifier it prints.
+        :return: The user's turn, which prints exactly the identifiers of
+            :attr:`EpisodeContext.revealed_entity_identifiers`.
         """
         [operator] = [
             person
@@ -271,38 +248,24 @@ class SingleTurnMapPromptFormatter:
         visible_object_places = frozenset(
             scene_object.place_identifier for scene_object in context.visible_objects
         )
-        rendered_rooms = tuple(
-            self.render_room_line(
-                context=context,
-                room=room,
-                visible_object_places=visible_object_places,
-            )
-            for room in context.scene.rooms
-        )
-        revealed = frozenset(
-            (
-                context.map_state.robot_location,
-                operator.location,
-                *context.spoken_person_names(instruction=instruction),
-                *(
-                    identifier
-                    for rendered_room in rendered_rooms
-                    for identifier in rendered_room.revealed_entity_identifiers
-                ),
-            )
-        )
-        text = "\n".join(
+        return "\n".join(
             [
                 f"Robot location: {context.map_state.robot_location}",
                 f"Operator location: {operator.location}",
                 "",
                 "Map:",
-                *(rendered_room.text for rendered_room in rendered_rooms),
+                *(
+                    self.render_room_line(
+                        context=context,
+                        room=room,
+                        visible_object_places=visible_object_places,
+                    )
+                    for room in context.scene.rooms
+                ),
                 "",
                 f"Instruction: {instruction}",
             ]
         )
-        return RenderedText(text=text, revealed_entity_identifiers=revealed)
 
     def render_room_line(
         self,
@@ -310,12 +273,12 @@ class SingleTurnMapPromptFormatter:
         context: EpisodeContext,
         room: SceneRoom,
         visible_object_places: frozenset[str],
-    ) -> RenderedText:
+    ) -> str:
         """
         :param context: The context of an episode.
         :param room: A room of its scene.
         :param visible_object_places: Places that carry at least one visible object.
-        :return: The room line and every identifier it prints.
+        :return: The room line.
         """
         furniture = [
             place
@@ -332,31 +295,16 @@ class SingleTurnMapPromptFormatter:
             self.render_place_entry(context=context, place=place)
             for place in (*furniture, *floors_with_objects)
         )
-        text = (
-            f"{room.identifier}: {', '.join(entry.text for entry in rendered_entries)}"
-            if rendered_entries
-            else room.identifier
-        )
-        revealed = frozenset(
-            (
-                room.identifier,
-                *(
-                    identifier
-                    for entry in rendered_entries
-                    for identifier in entry.revealed_entity_identifiers
-                ),
-            )
-        )
-        return RenderedText(text=text, revealed_entity_identifiers=revealed)
+        if not rendered_entries:
+            return room.identifier
+        return f"{room.identifier}: {', '.join(rendered_entries)}"
 
     @staticmethod
-    def render_place_entry(
-        *, context: EpisodeContext, place: ScenePlace
-    ) -> RenderedText:
+    def render_place_entry(*, context: EpisodeContext, place: ScenePlace) -> str:
         """
         :param context: The context of an episode.
         :param place: A piece of furniture or a floor of its scene.
-        :return: The place entry and every identifier it prints.
+        :return: The place entry, with its state if it opens and the objects on it.
         """
         entry = place.identifier
         if place.identifier in context.scene.openable_place_identifiers:
@@ -367,8 +315,6 @@ class SingleTurnMapPromptFormatter:
             for scene_object in context.visible_objects
             if scene_object.place_identifier == place.identifier
         ]
-        text = f"{entry} ({', '.join(objects)})" if objects else entry
-        return RenderedText(
-            text=text,
-            revealed_entity_identifiers=frozenset((place.identifier, *objects)),
-        )
+        if not objects:
+            return entry
+        return f"{entry} ({', '.join(objects)})"

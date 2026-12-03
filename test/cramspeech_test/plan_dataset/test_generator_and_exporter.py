@@ -46,7 +46,7 @@ from cramspeech.plan_dataset.scene import (
 from cramspeech.plan_dataset.state import (
     EpisodeContext,
     GeneralPurposeServiceRobotState,
-    PersonDescriptorConstraint,
+    PersonGesture,
     PersonPosture,
     PersonState,
     SituationKind,
@@ -111,8 +111,8 @@ def test_the_prompt_prints_exactly_the_revealed_identifiers(
     house_context: EpisodeContext,
 ) -> None:
     """
-    The identifiers in the user's turn are the identifiers the formatted episode counts
-    as revealed.
+    The identifiers in the user's turn are the identifiers the context counts as
+    revealed, which the verifier lets a plan name.
     """
     episode = EpisodeGenerator().generate_episode(
         context=house_context,
@@ -126,8 +126,7 @@ def test_the_prompt_prints_exactly_the_revealed_identifiers(
     user_turn = formatted_episode.messages[1].content
     assert (
         frozenset(re.findall(r"[a-z_]+_\d+", user_turn))
-        | house_context.spoken_person_names(instruction=episode.instruction)
-        == formatted_episode.revealed_entity_identifiers
+        == house_context.revealed_entity_identifiers
     )
 
 
@@ -413,8 +412,12 @@ def test_bring_me_breaks_ties_to_first_listed_matching_object() -> None:
             writer=CommandWriter(context=context, random_number_generator=Random(seed)),
             kinds=(CommandKind.BRING_ME_OBJECT_FROM_PLACEMENT,),
         )
+        assert command is not None
         pick_step = next(
-            step for step in command.plan.steps if isinstance(step, PickUpStep)
+            step
+            for plan in command.plans
+            for step in plan.steps
+            if isinstance(step, PickUpStep)
         )
         assert pick_step.object_name == "apple_1"
 
@@ -478,6 +481,34 @@ def test_furniture_sharing_its_label_with_an_object_in_its_room_is_not_named() -
     assert writer.location_phrases == {"living_room_1": "living room"}
 
 
+def test_every_location_phrase_names_one_location_and_no_object(
+    house_scenes: list[GeneralPurposeServiceRobotScene],
+    kitchen_scene: GeneralPurposeServiceRobotScene,
+    apartment_scene: GeneralPurposeServiceRobotScene,
+) -> None:
+    """
+    On every fixture map, no two locations share the words a person names them with, and
+    no object is called by those words.
+    """
+    for scene in (*house_scenes, kitchen_scene, apartment_scene):
+        context = SituationPerturber().build_episode_context(
+            scene=scene,
+            situation=SituationKind.CLEAN_MAP,
+            random_number_generator=Random(0),
+        )
+        assert context is not None
+        phrases = list(
+            CommandWriter(
+                context=context, random_number_generator=Random(0)
+            ).location_phrases.values()
+        )
+
+        assert len(set(phrases)) == len(phrases)
+        assert set(phrases).isdisjoint(
+            scene_object.label for scene_object in context.scene.objects
+        )
+
+
 def test_indefinite_noun_phrase_omits_article_for_plural_and_uncountable_nouns() -> (
     None
 ):
@@ -490,24 +521,35 @@ def test_indefinite_noun_phrase_omits_article_for_plural_and_uncountable_nouns()
 
 
 # %% the commands of the official generator
-def test_every_spoken_person_description_parses_back_to_what_it_describes() -> None:
+def test_every_spoken_person_description_names_exactly_the_people_it_describes() -> (
+    None
+):
     """
     The words the commands use for the people of a gesture or posture, singular and
-    plural, are read back as exactly that gesture or posture.
+    plural, name a person exactly when the person has that gesture or posture.
     """
-    described = [
-        (description, PersonDescriptorConstraint(gesture=gesture))
-        for gesture, description in CommandWriter.gesture_descriptions.items()
+    people = [
+        PersonState(name=f"guest_{index}", location="kitchen_1", gesture=gesture)
+        for index, gesture in enumerate(PersonGesture)
     ] + [
-        (description, PersonDescriptorConstraint(posture=posture))
-        for posture, description in CommandWriter.posture_descriptions.items()
+        PersonState(name=f"seated_{index}", location="kitchen_1", posture=posture)
+        for index, posture in enumerate(PersonPosture)
+    ]
+    described = [
+        (description, lambda person, gesture=gesture: person.gesture is gesture)
+        for gesture, description in PersonState.gesture_descriptions.items()
+    ] + [
+        (description, lambda person, posture=posture: person.posture is posture)
+        for posture, description in PersonState.posture_descriptions.items()
     ]
 
-    for description, constraint in described:
+    for description, describes in described:
         for words in (description.singular, description.plural):
-            assert PersonState.parse_descriptor_constraints(descriptor=words) == (
-                constraint
-            )
+            assert [
+                person
+                for person in people
+                if person.matches_descriptor(descriptor=words)
+            ] == [person for person in people if describes(person)]
 
 
 @pytest.mark.parametrize(
@@ -536,7 +578,8 @@ def test_the_generator_writes_the_hand_written_plan_of_each_official_command(
     )
 
     assert any(
-        command is not None and command.plan.to_python_text() == expected_plan
+        command is not None
+        and InstructionPlan(commands=command.plans).to_python_text() == expected_plan
         for command in written_plans
     )
 
@@ -661,12 +704,12 @@ def test_random_episodes_cover_every_command_kind_situation_and_style(
     for episode in episodes:
         context = episode.context
         floors = {floor.identifier for floor in context.scene.floors}
-        assert context.changed_entity_identifier in (
-            episode.referenced_entity_identifiers | {None}
-        )
+        named_identifiers = frozenset().union(*episode.named_entity_identifiers)
+        assert len(episode.named_entity_identifiers) == len(episode.plan.commands)
+        assert context.changed_entity_identifier in (named_identifiers | {None})
         assert not {
             identifier
-            for identifier in episode.referenced_entity_identifiers
+            for identifier in named_identifiers
             if context.truth_state.object_locations.get(identifier) in floors
         }
 

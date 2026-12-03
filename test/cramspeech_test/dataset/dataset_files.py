@@ -34,6 +34,6 @@ class CommandPlanFile(PathEnumeration):
     OFFICIAL_COMMAND_PLANS = Path(__file__).parent / "official_command_plans.json"
     """
     One instruction for every command template of the official RoboCup@Home command
-    generator, worded as a person says it, with its plan, its goals and plans that break
-    them, all on the map of the verifier tests.
+    generator, worded as a person says it, with its plan, the identifiers it names and
+    plans that break it, all on the map of the verifier tests.
     """

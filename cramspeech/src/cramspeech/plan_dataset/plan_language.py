@@ -853,10 +853,11 @@ class CommandPlan:
     @classmethod
     def read_python_text(cls, *, text: str) -> CommandPlan | PlanLanguageError:
         """
-        :param text: One call per line.
+        :param text: One call per line, the lines separated by a line feed only, so a
+            value may hold any other line separator.
         :return: The plan the text writes, or why the text is no command plan.
         """
-        lines = text.splitlines()
+        lines = text.removesuffix("\n").split("\n")
         if not lines or any(not line.strip() for line in lines):
             return MalformedPlanStatement(statement_text=text)
         steps = [PlanStep.read_call(line=line) for line in lines]

@@ -10,10 +10,11 @@ from copy import deepcopy
 import pytest
 from cramspeech.plan_dataset.exceptions import UnknownProcthorType
 from cramspeech.plan_dataset.procthor_source import (
-    DescribedObjectType,
+    DescribedFurnitureType,
     MeshlessProcthorWorldSource,
     NonInteractiveProcthorType,
     ProcthorJsonKey,
+    SpelledProcthorType,
 )
 from cramspeech.plan_dataset.scene import GeneralPurposeServiceRobotScene
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Room
@@ -60,23 +61,20 @@ def test_toilets_are_dropped_with_their_children(
         assert not body_names & dropped_identifiers
 
 
-def test_object_of_an_unmapped_type_raises(
+def test_room_of_an_unknown_kind_raises(
     house_sources: list[MeshlessProcthorWorldSource],
 ) -> None:
     """
-    A type that is neither mapped nor listed as non-interactive stops the import.
+    A room kind that no annotation models stops the import.
     """
     house = deepcopy(house_sources[0].house)
-    first_object = house[ProcthorJsonKey.OBJECTS][0]
-    first_object[ProcthorJsonKey.IDENTIFIER] = (
-        "Unobtainium|" + first_object[ProcthorJsonKey.IDENTIFIER].split("|", 1)[1]
-    )
-    source = MeshlessProcthorWorldSource(name="unmapped", house=house)
+    house[ProcthorJsonKey.ROOMS][0][ProcthorJsonKey.ROOM_TYPE] = "Observatory"
+    source = MeshlessProcthorWorldSource(name="unknown_room", house=house)
 
     with pytest.raises(UnknownProcthorType) as raised:
         source.create_world()
 
-    assert raised.value.type_name == "Unobtainium"
+    assert raised.value.type_name == "Observatory"
 
 
 # %% speed
@@ -108,10 +106,12 @@ def test_floor_items_sit_on_the_floor_of_their_room(
         floor_items = [
             payload
             for payload in source.house[ProcthorJsonKey.OBJECTS]
-            if payload[ProcthorJsonKey.IDENTIFIER].split("|")[0]
-            in tuple(DescribedObjectType)
+            if (type_name := payload[ProcthorJsonKey.IDENTIFIER].split("|")[0])
+            not in source.modeled_annotation_classes
+            and type_name not in DescribedFurnitureType
+            and type_name not in NonInteractiveProcthorType
             and not (
-                payload[ProcthorJsonKey.IDENTIFIER].startswith(DescribedObjectType.BOX)
+                type_name == SpelledProcthorType.BOX
                 and payload.get(ProcthorJsonKey.CHILDREN)
             )
         ]
@@ -153,29 +153,9 @@ def test_box_with_only_non_interactive_children_is_an_object(
     house[ProcthorJsonKey.OBJECTS].append(
         {
             ProcthorJsonKey.IDENTIFIER: "Box|1|99",
-            ProcthorJsonKey.POSITION: {
-                ProcthorJsonKey.X: 1.5,
-                ProcthorJsonKey.Y: 0.2,
-                ProcthorJsonKey.Z: 1.5,
-            },
-            ProcthorJsonKey.ROTATION: {
-                ProcthorJsonKey.X: 0.0,
-                ProcthorJsonKey.Y: 0.0,
-                ProcthorJsonKey.Z: 0.0,
-            },
             ProcthorJsonKey.CHILDREN: [
                 {
                     ProcthorJsonKey.IDENTIFIER: "TableTopDecor|surface|1|99",
-                    ProcthorJsonKey.POSITION: {
-                        ProcthorJsonKey.X: 1.5,
-                        ProcthorJsonKey.Y: 0.4,
-                        ProcthorJsonKey.Z: 1.5,
-                    },
-                    ProcthorJsonKey.ROTATION: {
-                        ProcthorJsonKey.X: 0.0,
-                        ProcthorJsonKey.Y: 0.0,
-                        ProcthorJsonKey.Z: 0.0,
-                    },
                     ProcthorJsonKey.CHILDREN: [],
                 }
             ],
@@ -189,3 +169,26 @@ def test_box_with_only_non_interactive_children_is_an_object(
 
     assert len([place for place in scene.furniture if place.label == "box"]) == 1
     assert "box" in {scene_object.label for scene_object in scene.objects}
+
+
+def test_object_of_an_unlisted_type_is_an_object_on_its_floor(
+    house_sources: list[MeshlessProcthorWorldSource],
+) -> None:
+    """
+    A type that is neither modeled, furniture nor non-interactive is an object that lies
+    on the floor of its room.
+    """
+    house = deepcopy(house_sources[0].house)
+    house[ProcthorJsonKey.OBJECTS].append(
+        {ProcthorJsonKey.IDENTIFIER: "Unobtainium|1|99", ProcthorJsonKey.CHILDREN: []}
+    )
+    scene = GeneralPurposeServiceRobotScene.from_world(
+        world=MeshlessProcthorWorldSource(name="unlisted", house=house).create_world()
+    )
+
+    unobtainium = next(
+        scene_object
+        for scene_object in scene.objects
+        if scene_object.label == "unobtainium"
+    )
+    assert unobtainium.place_identifier in {floor.identifier for floor in scene.floors}

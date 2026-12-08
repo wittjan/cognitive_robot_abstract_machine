@@ -18,10 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from cutting import CutThrough
-from knife_demo import (
-    AvocadoKnifeDemonstration,
-    CuttingPlane,
-)
+from knife_demo import AvocadoKnifeDemonstration, CuttingPlane
 from peeling_demo.peeling import PeelOff
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,
@@ -88,8 +85,7 @@ class AvocadoPeelingDemonstration(AvocadoKnifeDemonstration):
     """
     Where a strip ends, in meters from the avocado's base.
 
-    The holding fingers reach to
-    0.039.
+    The holding fingers reach to 0.039.
     """
 
     def build_simulated_world(self) -> World:

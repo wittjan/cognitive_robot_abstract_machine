@@ -1,13 +1,11 @@
 """
 The solid avocado's physics that a MuJoCo model cannot express, in numpy alone.
 
-How firmness sets ripeness and every property, how soft the contacts are, when a press
-bruises the flesh, how hard a knife and a spoon push back, and when stuck pieces part.
+How firmness sets ripeness and every property, how soft the contacts are, and how hard a
+knife is pushed back.
 """
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -42,20 +40,6 @@ def property_value(
     """
     share = np.asarray(softening, dtype=float)
     return np.exp((1 - share) * np.log(when_hard) + share * np.log(when_overripe))
-
-
-def vary(
-    *, value: ArrayLike, relative_spread: float, rng: np.random.Generator
-) -> NDArray:
-    """
-    :param value: A property's value in fruits as firm.
-    :param relative_spread: The standard deviation of the property's logarithm between
-        fruits as firm.
-    :param rng: The source of the variation.
-    :return: The value of each fruit, varied as one fruit differs from another.
-    """
-    value = np.asarray(value, dtype=float)
-    return value * np.exp(rng.normal(scale=relative_spread, size=value.shape or None))
 
 
 def ripeness(*, firmness: ArrayLike, boundary_firmness: dict[float, float]) -> NDArray:
@@ -188,44 +172,7 @@ def contact_solimp(
     return np.array([impedance, crushed_impedance, press_depth, midpoint, power])
 
 
-# %% bruising
-
-
-def bruise_pressure(
-    *,
-    force: ArrayLike,
-    radius: ArrayLike,
-    elastic_modulus: ArrayLike,
-    poisson_ratio: float = 0.35,
-) -> NDArray:
-    """
-    :param force: Normal force a contact presses the fruit with, in newtons.
-    :param radius: Radius of curvature of the fruit where it is pressed, in metres.
-    :param elastic_modulus: The flesh's elastic modulus, in pascals.
-    :param poisson_ratio: The flesh's Poisson ratio.
-    :return: The mean pressure in pascals over the area the fruit flattens to against
-        a flat surface, after Hertz; none without force.
-    """
-    effective_modulus = np.asarray(elastic_modulus, dtype=float) / (
-        1.0 - poisson_ratio**2
-    )
-    return (
-        np.cbrt(np.asarray(force, dtype=float))
-        * (4.0 * effective_modulus / (3.0 * np.asarray(radius, dtype=float))) ** (2 / 3)
-        / np.pi
-    )
-
-
-def is_bruise(*, pressure: ArrayLike, bruising_pressure: ArrayLike) -> NDArray:
-    """
-    :param pressure: Contact pressure of a press, in pascals.
-    :param bruising_pressure: The flesh's yield stress, in pascals.
-    :return: Whether the press bruises the flesh.
-    """
-    return np.asarray(pressure) > np.asarray(bruising_pressure)
-
-
-# %% knife and spoon
+# %% knife
 
 
 def fading(*, speed: ArrayLike, resting_speed: float = 0.001) -> NDArray:
@@ -281,92 +228,3 @@ def cutting_force(
         edge_in_skin
     ) + np.asarray(flesh_cutting_resistance) * np.asarray(edge_in_flesh)
     return np.where(pushing, strength * held_back, 0.0)
-
-
-def bowl_face_area(*, semi_axes: ArrayLike, direction: ArrayLike) -> NDArray:
-    """
-    :param semi_axes: Half the length, width and thickness of a spoon's ellipsoidal
-        bowl, in metres.
-    :param direction: The unit direction the bowl moves in, in its own axes, along the
-        last axis.
-    :return: The area of the bowl seen along that direction, in square metres.
-    """
-    semi_axes = np.asarray(semi_axes, dtype=float)
-    return (
-        np.pi
-        * np.prod(semi_axes)
-        * np.linalg.norm(np.asarray(direction, dtype=float) / semi_axes, axis=-1)
-    )
-
-
-def scooping_force(
-    *,
-    bowl_face: ArrayLike,
-    flesh_share: ArrayLike,
-    speed: ArrayLike,
-    scooping_resistance: ArrayLike,
-    resting_speed: float = 0.001,
-) -> NDArray:
-    """
-    :param bowl_face: Area of the bowl seen along its way, in square metres.
-    :param flesh_share: Share of the room the bowl pushes into next that is flesh.
-    :param speed: Speed of the bowl through the piece, in metres per second.
-    :param scooping_resistance: Pressure the flesh resists the bowl with, in pascals.
-    :param resting_speed: As for :func:`fading`.
-    :return: The force in newtons against the bowl's way. A simulation caps it at the
-        force that stops tool and piece within one step.
-    """
-    return (
-        fading(speed=speed, resting_speed=resting_speed)
-        * np.asarray(scooping_resistance)
-        * np.asarray(bowl_face)
-        * np.asarray(flesh_share)
-    )
-
-
-# %% pieces that stick together
-
-
-@dataclass(kw_only=True)
-class AdhesionLimits:
-    """
-    The load above which two stuck pieces part.
-    """
-
-    force: NDArray
-    """
-    The force, in newtons.
-    """
-
-    torque: NDArray
-    """
-    The torque, in newton metres.
-    """
-
-
-def pit_adhesion_limits(
-    *, release_torque: ArrayLike, pit_radius: ArrayLike
-) -> AdhesionLimits:
-    """
-    :param release_torque: Torque that twists the pit free, in newton metres.
-    :param pit_radius: Half the pit's smallest extent, in metres.
-    :return: The load above which the flesh lets go of the pit.
-    """
-    torque = np.asarray(release_torque, dtype=float)
-    return AdhesionLimits(
-        force=torque / np.asarray(pit_radius, dtype=float), torque=torque
-    )
-
-
-def peel_adhesion_limits(
-    *, peel_strength: ArrayLike, strip_width: ArrayLike
-) -> AdhesionLimits:
-    """
-    :param peel_strength: Force per width of strip that pulls skin off the flesh, in
-        newtons per metre.
-    :param strip_width: Width of a strip of skin, in metres.
-    :return: The load above which the strip comes off.
-    """
-    width = np.asarray(strip_width, dtype=float)
-    force = np.asarray(peel_strength, dtype=float) * width
-    return AdhesionLimits(force=force, torque=force * width / 2)

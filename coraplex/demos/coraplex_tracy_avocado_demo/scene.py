@@ -213,30 +213,23 @@ class AvocadoDemonstration(RobotDemonstration, ABC):
             closing across it.
         """
         world = avocado.root._world
-        long_axis = world.transform(
-            spatial_object=Vector3Dimensional.Z(reference_frame=avocado.root),
-            target_frame=world.root,
+        downwards = world.transform(
+            spatial_object=Vector3Dimensional.NEGATIVE_Z(reference_frame=world.root),
+            target_frame=avocado.root,
         )
-        long_axis.z = 0.0
-        long_axis.scale(a=1.0)
-        world_T_grasp = Pose3Dimensional(
-            position=world.transform(
-                spatial_object=Point3Dimensional(
-                    0.0, 0.0, distance_from_base, reference_frame=avocado.root
-                ),
-                target_frame=world.root,
-            ),
-            orientation=RotationMatrix.from_vectors(
-                x=Vector3Dimensional.NEGATIVE_Z(reference_frame=world.root),
-                z=long_axis,
-                reference_frame=world.root,
-            ).quaternion,
-            reference_frame=world.root,
-        )
+        long_axis = Vector3Dimensional.Z(reference_frame=avocado.root)
         return GraspCandidate(
             graspable=avocado,
-            grasp_pose=world.transform(
-                spatial_object=world_T_grasp, target_frame=avocado.root
+            grasp_pose=Pose3Dimensional(
+                position=Point3Dimensional(
+                    z=distance_from_base, reference_frame=avocado.root
+                ),
+                orientation=RotationMatrix.from_vectors(
+                    x=downwards,
+                    y=long_axis.cross(other=downwards),
+                    reference_frame=avocado.root,
+                ).quaternion,
+                reference_frame=avocado.root,
             ),
         )
 

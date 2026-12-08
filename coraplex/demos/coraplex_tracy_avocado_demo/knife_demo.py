@@ -5,7 +5,7 @@ Tracy's left arm holds an avocado while the right arm cuts parts off it with a k
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 import mujoco
@@ -22,8 +22,6 @@ from coraplex.robot_plans.actions.core.robot_body import (
     MoveManipulatorAction,
     ParkArmsAction,
 )
-from coraplex.robot_plans.mixins import HasGraspApproach
-from coraplex.testing import attach_tool
 from cramph.composites import Parallel, Sequence
 from cramph.context import StatechartContext
 from cramph.node import StatechartNode
@@ -37,14 +35,12 @@ from krrood_spatial_math.spatial_types import (
     Point3Dimensional,
     Pose3Dimensional,
 )
-from semantic_digital_twin.adapters.mesh import STLParser
 from semantic_digital_twin.adapters.multi_sim import (
     ContactCategories,
     GravityCompensation,
     MujocoGeom,
 )
 from semantic_digital_twin.datastructures.definitions import GripperState
-from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.semantic_annotations.qualities.quality import (
@@ -55,16 +51,16 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,
     CuttingKnife,
 )
-from semantic_digital_twin.world import World
-from semantic_digital_twin.world_description.connections import (
-    Connection6DoF,
-    FixedConnection,
+from semantic_digital_twin.specifications.connections import (
+    Connection6DoFSpecification,
 )
-from semantic_digital_twin.world_description.geometry import Box, Scale
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
+)
+from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.geometry import Box, Mesh, Scale
 from semantic_digital_twin.world_description.inertial_properties import Inertial
 from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
-from semantic_digital_twin.world_description.shape_collection import ShapeCollection
-from semantic_digital_twin.world_description.world_entity import Body
 
 # %% cutting what a hand holds
 
@@ -176,6 +172,18 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
     How high the left hand lifts the rest of the avocado, in meters.
     """
 
+    knife: BodySpecification = field(
+        default_factory=lambda: BodySpecification(
+            name="knife",
+            visual_shapes=Mesh(
+                filename="package://iai_objects/objects/big-knife.stl"
+            ).as_shape_collection(),
+        )
+    )
+    """
+    The knife in the right hand, which collides with nothing.
+    """
+
     cut_through_type: type[CutThrough] = CutThrough
     """
     What happens to the avocado where the knife goes through it.
@@ -230,71 +238,41 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
             state_type=GripperState.CLOSE
         ).apply_to(world=world)
         planes = self.cutting_planes(avocado=avocado)
-        knife_world = STLParser(
-            file_path="package://iai_objects/objects/big-knife.stl"
-        ).create_world()
-        with knife_world.modify_world():
-            knife_world.root.collision = ShapeCollection()
         # Mounted at the pitch of the cuts, the knife cuts while the gripper points down.
-        knife = attach_tool(
-            world,
-            tracy.right_arm,
-            knife_world,
-            {
-                "y": -0.1,
-                "z": 0.01,
-                "roll": planes[0].pitch - np.pi / 2,
-                "yaw": -np.pi / 2,
-            },
+        knife = self.knife.spawn(
+            world=world,
+            parent=tracy.right_arm.end_effector.tool_frame,
+            parent_T_self=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                y=-0.1, z=0.01, roll=planes[0].pitch - np.pi / 2, yaw=-np.pi / 2
+            ),
         )
+        # The annotation adds the knife's tip only to a body that is in a world already.
         with world.modify_world():
-            world.add_semantic_annotations(
-                semantic_annotations=[CuttingKnife(root=knife)]
+            world.add_semantic_annotation(semantic_annotation=CuttingKnife(root=knife))
+        for index, plane in enumerate(planes):
+            self.cutting_guide(plane=plane, name=f"cutting_guide_{index}").spawn(
+                world=world, parent=avocado.root
             )
-            for index, plane in enumerate(planes):
-                world.add_connection(
-                    connection=self.cutting_guide(
-                        avocado=avocado, plane=plane, name=f"cutting_guide_{index}"
-                    )
-                )
-                world.add_connection(
-                    connection=Connection6DoF.create_with_dofs(
-                        world=world,
-                        parent=world.root,
-                        child=self.weightless_frame(name=f"avocado_slice_{index}"),
-                    )
-                )
+            cut_off = BodySpecification(
+                name=f"avocado_slice_{index}",
+                connection_specification=Connection6DoFSpecification(),
+            ).spawn(world=world)
+            cut_off.add_simulator_property(
+                simulator_property=GravityCompensation(fraction=1.0)
+            )
         return world
 
     @staticmethod
-    def weightless_frame(*, name: str) -> Body:
+    def cutting_guide(*, plane: CuttingPlane, name: str) -> BodySpecification:
         """
-        :param name: The name of the body.
-        :return: A body without a shape that gravity does not pull down.
-        """
-        body = Body(name=PrefixedName(name=name))
-        body.add_simulator_property(
-            simulator_property=GravityCompensation(fraction=1.0)
-        )
-        return body
-
-    @staticmethod
-    def cutting_guide(
-        *, avocado: Avocado, plane: CuttingPlane, name: str
-    ) -> FixedConnection:
-        """
-        :param avocado: The avocado.
-        :param plane: Where to cut it.
+        :param plane: Where to cut the avocado.
         :param name: The name of the guide.
-        :return: The connection fixing an invisible box to the avocado that a single cut
-            of :class:`CuttingAction`, 10 mm before the end of the box, goes through at
-            the origin of the box's body.
+        :return: An invisible box, placed in the avocado's frame, that a single cut of
+            :class:`CuttingAction`, 10 mm before the end of the box, goes through at the
+            origin of the box's body.
         """
-        guide = Body(name=PrefixedName(name=name), inertial=Inertial.negligible())
         box = Box(
-            origin=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
-                x=-0.03, reference_frame=guide
-            ),
+            origin=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(x=-0.03),
             scale=Scale(x=0.08, y=0.04, z=plane.stroke_length),
             color=Color.from_red_green_blue(red=0.0, green=0.0, blue=0.0, opacity=0.0),
         )
@@ -304,21 +282,16 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
                 contact_affinity=ContactCategories.NONE,
             )
         )
-        guide.visual = guide.collision = ShapeCollection(
-            shapes=[box], reference_frame=guide
-        )
         x, y, z = plane.center
-        turned = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
-            yaw=plane.turn, reference_frame=avocado.root
-        ).to_np()
-        tilted = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
-            x=x, y=y, z=z, pitch=plane.pitch
-        ).to_np()
-        return FixedConnection(
-            parent=avocado.root,
-            child=guide,
-            parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional(
-                turned @ tilted, reference_frame=avocado.root
+        return BodySpecification(
+            name=name,
+            shapes=box.as_shape_collection(),
+            inertial=Inertial.negligible(),
+            parent_T_self=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                yaw=plane.turn
+            )
+            @ HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=x, y=y, z=z, pitch=plane.pitch
             ),
         )
 
@@ -336,16 +309,10 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
         grasp = self.grasp_from_above(
             avocado=avocado, distance_from_base=self.holding_distance
         )
-        world_T_hand = HasGraspApproach.pre_grasp_pose(
-            reference_T_grasp=world.transform(
-                spatial_object=grasp.grasp_pose, target_frame=world.root
-            ),
-            end_effector=holding_hand,
-            distance=0.0,
+        world_T_hand = holding_hand.tool_frame_goal_for_grasp(
+            grasp_pose=grasp.world_T_grasp
         )
-        steps = [
-            GraspingAction(grasp_candidate=grasp, arm=holding_arm),
-        ]
+        steps = [GraspingAction(grasp_candidate=grasp, arm=holding_arm)]
         for index, plane in enumerate(self.cutting_planes(avocado=avocado)):
             steps += [
                 MoveManipulatorAction(
@@ -397,14 +364,15 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
         :param turn: How far the avocado is turned about its long axis, in radians.
         :return: The pose of the hand.
         """
-        raised = world_T_hand.to_np().copy()
-        raised[2, 3] += height
-        rotation = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
-            roll=-turn
-        ).to_np()
-        raised[:3, :3] = rotation[:3, :3] @ raised[:3, :3]
-        return HomogeneousTransformationMatrix3Dimensional(
-            raised, reference_frame=world_T_hand.reference_frame
+        return (
+            HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                x=world_T_hand.x,
+                y=world_T_hand.y,
+                z=world_T_hand.z + height,
+                roll=-turn,
+                reference_frame=world_T_hand.reference_frame,
+            )
+            @ world_T_hand.to_coordinate_change().rotation
         ).pose
 
     @staticmethod

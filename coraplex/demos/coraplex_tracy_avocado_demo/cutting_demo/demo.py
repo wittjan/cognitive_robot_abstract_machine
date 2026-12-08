@@ -17,10 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from knife_demo import (
-    AvocadoKnifeDemonstration,
-    CuttingPlane,
-)
+from knife_demo import AvocadoKnifeDemonstration, CuttingPlane
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Avocado
 
 # %% the demonstration

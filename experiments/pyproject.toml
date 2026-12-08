@@ -13,7 +13,6 @@ dependencies = [
     "coraplex>=26.11.0",
     "cramph>=26.11.0",
     "giskardpy>=26.11.0",
-    "gymnasium>=1.1",
     "h5py",
     "krrood-core>=26.11.0",
     "krrood-eql>=26.11.0",

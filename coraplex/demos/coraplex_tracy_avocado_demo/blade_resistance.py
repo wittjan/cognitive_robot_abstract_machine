@@ -13,10 +13,13 @@ import mujoco
 import numpy as np
 import trimesh
 
-from grip_demo import avocado_physics
-from grip_demo.conditions import AvocadoConditions
+import avocado_physics
+from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.adapters.multi_sim import MujocoSim
-from semantic_digital_twin.semantic_annotations.qualities.quality import Ripeness
+from semantic_digital_twin.semantic_annotations.qualities.quality import (
+    Ripeness,
+    RipenessStage,
+)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,
     CuttingKnife,
@@ -44,12 +47,26 @@ class CuttingResistance:
     The resistance in a fruit at the end of ripening, in newtons per meter.
     """
 
+    @classproperty
+    def boundary_firmness(cls) -> dict[float, float]:
+        """
+        The firmness at the start of ripening, where the ripe stage and the overripe
+        stage begin and at the end of ripening, in newtons, by their position on the
+        ripeness scale.
+        """
+        return {
+            Ripeness.scale.lower: 200.0,
+            RipenessStage.RIPE.value.lower: 40.0,
+            RipenessStage.OVERRIPE.value.lower: 10.0,
+            Ripeness.scale.upper: 7.0,
+        }
+
     def value_at(self, *, ripeness: Ripeness) -> float:
         """
         :param ripeness: How far the fruit has ripened.
         :return: The resistance at the middle of the ripeness, in newtons per meter.
         """
-        boundary_firmness = AvocadoConditions.boundary_firmness
+        boundary_firmness = self.boundary_firmness
         firmness = avocado_physics.firmness(
             ripeness=(ripeness.value.lower + ripeness.value.upper) / 2,
             boundary_firmness=boundary_firmness,

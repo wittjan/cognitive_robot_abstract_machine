@@ -39,8 +39,9 @@ class PeelOff(CutThrough):
 
     def on_start(self) -> None:
         """
-        Makes the strip a part of the avocado.
+        Extends :meth:`CutThrough.on_start` by making the strip a part of the avocado.
         """
+        super().on_start()
         super().release_cut_off()
         with self.physics_unchanged(), self.context.world.modify_world():
             self.avocado.add(part=self.strip)

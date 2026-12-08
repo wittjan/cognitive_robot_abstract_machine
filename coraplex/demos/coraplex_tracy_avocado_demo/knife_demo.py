@@ -48,6 +48,10 @@ from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.robots.tracy import Tracy
+from semantic_digital_twin.semantic_annotations.qualities.quality import (
+    Ripeness,
+    RipenessStage,
+)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,
     CuttingKnife,
@@ -143,8 +147,13 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
     :meth:`cutting_planes` with a knife fixed to its gripper, and the left arm lifts what
     it still holds.
 
-    .. note:: The avocado is split where the blade is once it is through. The knife meets
-        no resistance, because it touches nothing.
+    .. note:: The avocado is split where the blade is once it is through. The knife
+        collides with nothing, and meets the force of :class:`BladeResistance` instead.
+    """
+
+    ripeness_stage: RipenessStage = RipenessStage.RIPE
+    """
+    The stage of ripening the avocado is in, which sets how hard it is to cut.
     """
 
     side_distance: float = 0.0
@@ -195,6 +204,17 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
         vertices = avocado.root.visual[0].mesh.vertices
         is_near = np.abs(vertices[:, 2] - distance) < 0.002
         return float(np.abs(vertices[is_near, 0]).max())
+
+    def populate_scene(self, *, world: World) -> None:
+        """
+        Extends :meth:`AvocadoDemonstration.populate_scene` by the ripeness of the
+        avocado.
+        """
+        super().populate_scene(world=world)
+        [avocado] = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Avocado
+        )
+        avocado.ripeness = Ripeness.from_stage(stage=self.ripeness_stage)
 
     def build_simulated_world(self) -> World:
         """

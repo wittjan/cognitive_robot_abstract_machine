@@ -6,14 +6,16 @@ Reduced from the ``CuttableFruit`` of the solid avocado demonstration.
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import manifold3d
 import mujoco
 import numpy as np
 import trimesh
 
+from blade_resistance import BladeResistance
 from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
 from scene import AvocadoDemonstration
@@ -25,6 +27,8 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
 from semantic_digital_twin.world_description.geometry import Mesh, MeshFileFormat
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
 from semantic_digital_twin.world_description.world_entity import Body
+
+logger = logging.getLogger(__name__)
 
 # %% cutting where the knife goes
 
@@ -78,6 +82,24 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
     How far the edge reaches to both sides of the knife's tool frame, in meters.
     """
 
+    resistance: BladeResistance | None = field(init=False, default=None)
+    """
+    The force the avocado puts up against the knife, once this started.
+    """
+
+    def on_start(self) -> None:
+        """
+        Lets the avocado resist the knife.
+        """
+        self.resistance = BladeResistance(
+            avocado=self.avocado,
+            knife=self.knife,
+            simulation=self.simulation,
+            edge_depth=self.edge_depth,
+            edge_reach=self.edge_reach,
+        )
+        self.resistance.attach()
+
     def on_tick(self) -> ObservationStateValue:
         """
         :return: Whether the edge has passed every point of the avocado in the plane of
@@ -95,8 +117,10 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
 
     def on_end(self) -> None:
         """
-        Splits the avocado if the knife got through.
+        Ends the resistance, and splits the avocado if the knife got through.
         """
+        self.resistance.detach()
+        logger.info("The knife met up to %.1f N", self.resistance.largest_force)
         if self.life_cycle_state == LifeCycleValue.SUCCEEDED:
             self.split_avocado()
 

@@ -12,6 +12,7 @@ from pathlib import Path
 # The demos share the modules of the folder above.
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,4 +56,6 @@ class AvocadoCuttingDemonstration(AvocadoKnifeDemonstration):
 
 
 if __name__ == "__main__":
+    logging.basicConfig()
+    logging.getLogger().setLevel(logging.INFO)
     AvocadoCuttingDemonstration().run()

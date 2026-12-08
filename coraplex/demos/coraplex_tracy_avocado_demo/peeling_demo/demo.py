@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from cutting import CutThrough
-from knife_demo import AvocadoKnifeDemonstration, CuttingPlane
+from knife_demo import AvocadoSlicingDemonstration, CuttingPlane
 from peeling_demo.peeling import PeelOff
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,
@@ -30,7 +30,7 @@ from semantic_digital_twin.world import World
 
 
 @dataclass(kw_only=True)
-class AvocadoPeelingDemonstration(AvocadoKnifeDemonstration):
+class AvocadoPeelingDemonstration(AvocadoSlicingDemonstration):
     """
     The knife lies flat and goes from the stem towards the holding hand, close under the
     skin.
@@ -90,7 +90,7 @@ class AvocadoPeelingDemonstration(AvocadoKnifeDemonstration):
 
     def build_simulated_world(self) -> World:
         """
-        Differs from :meth:`AvocadoKnifeDemonstration.build_simulated_world` in making
+        Differs from :meth:`AvocadoSlicingDemonstration.build_simulated_world` in making
         every body that will be cut off a strip of peel.
         """
         world = super().build_simulated_world()

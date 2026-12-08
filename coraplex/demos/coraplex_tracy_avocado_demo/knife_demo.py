@@ -142,8 +142,8 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
     :meth:`cutting_planes` with a knife fixed to its gripper, and the left arm lifts what
     it still holds.
 
-    .. note:: The avocado is split where the blade is once it is through. The knife
-        collides with nothing, and meets the force of :class:`BladeResistance` instead.
+    .. note:: The knife collides with neither skin nor flesh, and meets the force of
+        :class:`BladeResistance` instead.
     """
 
     ripeness_stage: RipenessStage = RipenessStage.RIPE
@@ -184,11 +184,6 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
     The knife in the right hand, which collides with nothing.
     """
 
-    cut_through_type: type[CutThrough] = CutThrough
-    """
-    What happens to the avocado where the knife goes through it.
-    """
-
     final_turn: float = 0.0
     """
     How far the rest of the avocado is turned about its long axis in the end, in radians.
@@ -200,6 +195,30 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
         :param avocado: The whole avocado.
         :return: Where it is cut, in this order, all at the same pitch.
         """
+
+    @abstractmethod
+    def cut(
+        self, *, avocado: Avocado, arm: Arm, plane: CuttingPlane, index: int
+    ) -> StatechartNode:
+        """
+        :param avocado: The avocado, held by the other arm.
+        :param arm: The arm with the knife, which waits where the stroke begins.
+        :param plane: Where to cut.
+        :param index: Which one of :meth:`cutting_planes` this is.
+        :return: The cut, and what it does to the avocado.
+        """
+
+    def crosswise_plane(self, *, avocado: Avocado, distance: float) -> CuttingPlane:
+        """
+        :param avocado: The whole avocado.
+        :param distance: A distance from its base along its long axis, in meters.
+        :return: The plane straight down through the lying avocado there.
+        """
+        return CuttingPlane(
+            center=np.array([0.0, 0.0, distance]),
+            pitch=-np.pi / 2,
+            stroke_length=2 * self.radius(avocado=avocado, distance=distance),
+        )
 
     @staticmethod
     def radius(*, avocado: Avocado, distance: float) -> float:
@@ -226,8 +245,8 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
     def build_simulated_world(self) -> World:
         """
         Differs from :meth:`AvocadoDemonstration.build_simulated_world` in fixing a knife
-        to the right gripper, closed from the start, and adding, for every cut, a frame
-        marking where to cut and the body that will be cut off.
+        to the right gripper, closed from the start, and adding a frame marking where to
+        cut for every cut.
         """
         world = super().build_simulated_world()
         [tracy] = world.get_semantic_annotations_by_type(semantic_annotation_type=Tracy)
@@ -252,13 +271,6 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
         for index, plane in enumerate(planes):
             self.cutting_guide(plane=plane, name=f"cutting_guide_{index}").spawn(
                 world=world, parent=avocado.root
-            )
-            cut_off = BodySpecification(
-                name=f"avocado_slice_{index}",
-                connection_specification=Connection6DoFSpecification(),
-            ).spawn(world=world)
-            cut_off.add_simulator_property(
-                simulator_property=GravityCompensation(fraction=1.0)
             )
         return world
 
@@ -331,8 +343,11 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
                                 self.move_knife_to_stroke(
                                     world=world, plane=plane, index=index
                                 ),
-                                self.cut_slice_off(
-                                    avocado=avocado, arm=cutting_arm, index=index
+                                self.cut(
+                                    avocado=avocado,
+                                    arm=cutting_arm,
+                                    plane=plane,
+                                    index=index,
                                 ),
                             ]
                         ),
@@ -399,34 +414,88 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
             ),
         )
 
-    def cut_slice_off(self, *, avocado: Avocado, arm: Arm, index: int) -> Parallel:
+    def stroke(
+        self, *, avocado: Avocado, arm: Arm, index: int
+    ) -> HeldObjectCuttingAction:
         """
         :param avocado: The avocado, held by the other arm.
         :param arm: The arm with the knife.
         :param index: Which one of :meth:`cutting_planes` to cut along.
-        :return: The cut, during which the avocado is split once the knife is through.
+        :return: The motion of the knife through the avocado and back out of it.
         """
         world = avocado.root._world
         [knife] = world.get_semantic_annotations_by_type(
             semantic_annotation_type=CuttingKnife
         )
+        return HeldObjectCuttingAction(
+            object_to_cut=world.get_body_by_name(name=f"cutting_guide_{index}"),
+            arm=arm,
+            tool=knife,
+            technique=CuttingTechnique.SLICE,
+            number_of_cuts_on_local_x_axis=1,
+        )
+
+    @staticmethod
+    def densities(*, avocado: Avocado) -> list[float]:
+        """
+        :param avocado: The avocado.
+        :return: The densities of its skin, flesh and pit, in kilograms per cubic meter.
+        """
         model = mujoco.MjSpec.from_file(str(SceneFile.SOLID_AVOCADO))
         skin, flesh, pit, _ = model.body(avocado.root.name.name).geoms
+        return [skin.density, flesh.density, pit.density]
+
+
+# %% cutting pieces off
+
+
+@dataclass(kw_only=True)
+class AvocadoSlicingDemonstration(AvocadoKnifeDemonstration, ABC):
+    """
+    Every cut takes a piece off the avocado.
+
+    .. note:: The avocado is split where the blade is once it is through.
+    """
+
+    cut_through_type: type[CutThrough] = CutThrough
+    """
+    What happens to the avocado where the knife goes through it.
+    """
+
+    def build_simulated_world(self) -> World:
+        """
+        Extends :meth:`AvocadoKnifeDemonstration.build_simulated_world` by the bodies
+        that will be cut off, which have no shape and no weight yet.
+        """
+        world = super().build_simulated_world()
+        [avocado] = world.get_semantic_annotations_by_type(
+            semantic_annotation_type=Avocado
+        )
+        for index in range(len(self.cutting_planes(avocado=avocado))):
+            cut_off = BodySpecification(
+                name=f"avocado_slice_{index}",
+                connection_specification=Connection6DoFSpecification(),
+            ).spawn(world=world)
+            cut_off.add_simulator_property(
+                simulator_property=GravityCompensation(fraction=1.0)
+            )
+        return world
+
+    def cut(
+        self, *, avocado: Avocado, arm: Arm, plane: CuttingPlane, index: int
+    ) -> Parallel:
+        stroke = self.stroke(avocado=avocado, arm=arm, index=index)
         return Parallel(
             nodes=[
-                HeldObjectCuttingAction(
-                    object_to_cut=world.get_body_by_name(name=f"cutting_guide_{index}"),
-                    arm=arm,
-                    tool=knife,
-                    technique=CuttingTechnique.SLICE,
-                    number_of_cuts_on_local_x_axis=1,
-                ),
+                stroke,
                 self.cut_through_type(
                     avocado=avocado,
-                    knife=knife,
+                    knife=stroke.tool,
                     simulation=self.simulation,
-                    cut_off=world.get_body_by_name(name=f"avocado_slice_{index}"),
-                    densities=[skin.density, flesh.density, pit.density],
+                    cut_off=avocado.root._world.get_body_by_name(
+                        name=f"avocado_slice_{index}"
+                    ),
+                    densities=self.densities(avocado=avocado),
                 ),
             ]
         )

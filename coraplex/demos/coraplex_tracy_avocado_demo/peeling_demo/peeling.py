@@ -47,11 +47,11 @@ class PeelOff(CutThrough):
             self.avocado.add(part=self.strip)
         self.log_strip(event="Peel attached")
 
-    def split_avocado(self) -> None:
+    def cut_avocado(self) -> None:
         """
-        Extends :meth:`CutThrough.split_avocado` by logging what became of the strip.
+        Extends :meth:`CutThrough.cut_avocado` by logging what became of the strip.
         """
-        super().split_avocado()
+        super().cut_avocado()
         self.log_strip(event="Peel removed")
 
     def log_strip(self, *, event: str) -> None:

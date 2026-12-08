@@ -7,6 +7,7 @@ Reduced from the ``CuttableFruit`` of the solid avocado demonstration.
 from __future__ import annotations
 
 import logging
+from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -30,17 +31,14 @@ from semantic_digital_twin.world_description.world_entity import Body
 
 logger = logging.getLogger(__name__)
 
-# %% cutting where the knife goes
+# %% a cut with the knife
 
 
 @dataclass(eq=False, repr=False, kw_only=True)
-class CutThrough(SucceedsOnObservingTrue, StatechartNode):
+class KnifeCut(SucceedsOnObservingTrue, StatechartNode, ABC):
     """
-    Succeeds once the knife's edge has gone through the avocado, and then splits it
-    along the plane of the blade.
-
-    The side with the pit stays the avocado, the other side becomes a body of its own. A
-    blade that meets the pit never gets through.
+    A cut into the avocado, which resists the knife until the cut is made, and is
+    changed by it then.
     """
 
     avocado: Avocado
@@ -56,15 +54,7 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
 
     simulation: MujocoSim
     """
-    The physics the avocado is split in.
-    """
-
-    cut_off: Body
-    """
-    The freely moving body that becomes the side without the pit.
-
-    It has no shape and no weight before, because a running statechart cannot take in
-    new degrees of freedom.
+    The physics the avocado is cut in.
     """
 
     densities: list[float]
@@ -100,29 +90,14 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
         )
         self.resistance.attach()
 
-    def on_tick(self) -> ObservationStateValue:
-        """
-        :return: Whether the edge has passed every point of the avocado in the plane of
-            the blade.
-        """
-        skin, _, pit = self.avocado.root.visual
-        section = self.section(shape=skin)
-        is_through = (
-            len(section) > 0
-            and len(self.section(shape=pit)) == 0
-            and bool(np.all(section[:, 2] > -self.edge_depth))
-            and bool(np.all(np.abs(section[:, 0]) < self.edge_reach))
-        )
-        return ObservationStateValue.TRUE if is_through else ObservationStateValue.FALSE
-
     def on_end(self) -> None:
         """
-        Ends the resistance, and splits the avocado if the knife got through.
+        Ends the resistance, and changes the avocado if the cut was made.
         """
         self.resistance.detach()
         logger.info("The knife met up to %.1f N", self.resistance.largest_force)
         if self.life_cycle_state == LifeCycleValue.SUCCEEDED:
-            self.split_avocado()
+            self.cut_avocado()
 
     def section(self, *, shape: Mesh) -> np.ndarray:
         """
@@ -142,57 +117,45 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
         shares = starts[:, 1] / (starts[:, 1] - ends[:, 1])
         return starts + shares[:, None] * (ends - starts)
 
-    def split_avocado(self) -> None:
+    @abstractmethod
+    def cut_avocado(self) -> None:
         """
-        Splits the avocado along the plane of the blade, in the world and in the
-        physics.
+        Changes the avocado the way the knife cut it, in the world and in the physics.
         """
-        avocado = self.avocado.root
-        world = self.context.world
-        avocado_T_knife = world.compute_forward_kinematics_np(
-            root=avocado, tip=self.knife.get_tool_frame()
-        )
-        point, normal = avocado_T_knife[:3, 3], avocado_T_knife[:3, 1]
-        pit_center = avocado.visual[-1].local_frame_bounding_box.center.to_np()[:3]
-        if normal @ (pit_center - point) > 0:
-            normal = -normal
-        halves = [
-            self.solid(shape=shape).split_by_plane(normal, normal @ point)
-            for shape in avocado.visual
-        ]
-        self.release_cut_off()
-        looks, outer_collision = list(avocado.visual), avocado.collision[-1]
-        for body, solids in zip((self.cut_off, avocado), zip(*halves)):
-            visual = [
-                self.shape(solid=solid, like=look)
-                for solid, look in zip(solids, looks)
-                if not solid.is_empty()
-            ]
-            hull = self.shape(solid=solids[0].hull(), like=outer_collision)
-            with world.modify_world():
-                body.update_shapes(
-                    visual=ShapeCollection(shapes=visual),
-                    collision=ShapeCollection(shapes=[hull]),
-                )
-            self.write_to_physics(body=body)
+
+    def replace_shapes(
+        self, *, body: Body, visual: list[Mesh], collision: list[Mesh]
+    ) -> None:
+        """
+        Gives a body new shapes, in the world and in the specification of the physics.
+
+        :param body: The body.
+        :param visual: The skin, flesh and pit it has, as far as it has them.
+        :param collision: What it collides as, the outer shape last.
+        """
+        with self.context.world.modify_world():
+            body.update_shapes(
+                visual=ShapeCollection(shapes=visual),
+                collision=ShapeCollection(shapes=collision),
+            )
+        self.write_to_physics(body=body)
+
+    def update_physics(self, *, bodies: list[Body]) -> None:
+        """
+        Lets the physics carry on with the changed bodies, and gives them the mass they
+        have there.
+
+        :param bodies: The bodies whose shapes were replaced.
+        """
         self.recompile_physics()
-        self.cut_off.simulator_additional_properties.clear()
-        with world.modify_world():
-            for body in (self.cut_off, avocado):
+        with self.context.world.modify_world():
+            for body in bodies:
                 body.inertial = AvocadoDemonstration.modelled_inertial(
                     model=self.simulation.simulator._mj_model,
                     body_name=self.simulation.synchronizer.element_names.element_name(
                         entity=body
                     ),
                 )
-
-    def release_cut_off(self) -> None:
-        """
-        Lets :attr:`cut_off` move freely from where the avocado is.
-        """
-        self.cut_off.parent_connection.origin = (
-            self.avocado.root.global_transform.pose.to_coordinate_change()
-        )
 
     @staticmethod
     def solid(*, shape: Mesh) -> manifold3d.Manifold:
@@ -240,7 +203,8 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
         body_specification = builder.body_spec_of(entity=body)
         for geom in body_specification.geoms:
             builder.spec.delete(geom)
-        for shape in [*body.visual, *body.collision]:
+        only_colliding = [shape for shape in body.collision if shape not in body.visual]
+        for shape in [*body.visual, *only_colliding]:
             builder._build_shape(
                 parent=body,
                 shape=shape,
@@ -271,3 +235,79 @@ class CutThrough(SucceedsOnObservingTrue, StatechartNode):
                 simulator._renderer._sim().load(
                     simulator._mj_model, simulator._mj_data, ""
                 )
+
+
+# %% cutting a piece off
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class CutThrough(KnifeCut):
+    """
+    Succeeds once the knife's edge has gone through the avocado, and then splits it
+    along the plane of the blade.
+
+    The side with the pit stays the avocado, the other side becomes a body of its own. A
+    blade that meets the pit never gets through.
+    """
+
+    cut_off: Body
+    """
+    The freely moving body that becomes the side without the pit.
+
+    It has no shape and no weight before, because a running statechart cannot take in
+    new degrees of freedom.
+    """
+
+    def on_tick(self) -> ObservationStateValue:
+        """
+        :return: Whether the edge has passed every point of the avocado in the plane of
+            the blade.
+        """
+        skin, _, pit = self.avocado.root.visual
+        section = self.section(shape=skin)
+        is_through = (
+            len(section) > 0
+            and len(self.section(shape=pit)) == 0
+            and bool(np.all(section[:, 2] > -self.edge_depth))
+            and bool(np.all(np.abs(section[:, 0]) < self.edge_reach))
+        )
+        return ObservationStateValue.TRUE if is_through else ObservationStateValue.FALSE
+
+    def cut_avocado(self) -> None:
+        """
+        Splits the avocado along the plane of the blade.
+        """
+        avocado = self.avocado.root
+        avocado_T_knife = self.context.world.compute_forward_kinematics_np(
+            root=avocado, tip=self.knife.get_tool_frame()
+        )
+        point, normal = avocado_T_knife[:3, 3], avocado_T_knife[:3, 1]
+        pit_center = avocado.visual[-1].local_frame_bounding_box.center.to_np()[:3]
+        if normal @ (pit_center - point) > 0:
+            normal = -normal
+        halves = [
+            self.solid(shape=shape).split_by_plane(normal, normal @ point)
+            for shape in avocado.visual
+        ]
+        self.release_cut_off()
+        looks, outer_collision = list(avocado.visual), avocado.collision[-1]
+        for body, solids in zip((self.cut_off, avocado), zip(*halves)):
+            self.replace_shapes(
+                body=body,
+                visual=[
+                    self.shape(solid=solid, like=look)
+                    for solid, look in zip(solids, looks)
+                    if not solid.is_empty()
+                ],
+                collision=[self.shape(solid=solids[0].hull(), like=outer_collision)],
+            )
+        self.cut_off.simulator_additional_properties.clear()
+        self.update_physics(bodies=[self.cut_off, avocado])
+
+    def release_cut_off(self) -> None:
+        """
+        Lets :attr:`cut_off` move freely from where the avocado is.
+        """
+        self.cut_off.parent_connection.origin = (
+            self.avocado.root.global_transform.pose.to_coordinate_change()
+        )

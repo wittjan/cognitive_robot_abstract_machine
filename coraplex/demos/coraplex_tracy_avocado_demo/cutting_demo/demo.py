@@ -15,16 +15,14 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 import logging
 from dataclasses import dataclass
 
-import numpy as np
-
-from knife_demo import AvocadoKnifeDemonstration, CuttingPlane
+from knife_demo import AvocadoSlicingDemonstration, CuttingPlane
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Avocado
 
 # %% the demonstration
 
 
 @dataclass(kw_only=True)
-class AvocadoCuttingDemonstration(AvocadoKnifeDemonstration):
+class AvocadoCuttingDemonstration(AvocadoSlicingDemonstration):
     """
     The knife goes straight down through the avocado lying on the table.
     """
@@ -42,14 +40,7 @@ class AvocadoCuttingDemonstration(AvocadoKnifeDemonstration):
     """
 
     def cutting_planes(self, *, avocado: Avocado) -> list[CuttingPlane]:
-        return [
-            CuttingPlane(
-                center=np.array([0.0, 0.0, self.cut_distance]),
-                pitch=-np.pi / 2,
-                stroke_length=2
-                * self.radius(avocado=avocado, distance=self.cut_distance),
-            )
-        ]
+        return [self.crosswise_plane(avocado=avocado, distance=self.cut_distance)]
 
 
 if __name__ == "__main__":

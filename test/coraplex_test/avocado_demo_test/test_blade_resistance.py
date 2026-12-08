@@ -16,6 +16,7 @@ from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
 from peeling_demo.demo import AvocadoPeelingDemonstration
+from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.semantic_annotations.qualities.quality import (
     Ripeness,
@@ -108,3 +109,22 @@ def test_the_edge_in_skin_and_flesh_is_as_long_as_the_avocado_is_wide():
     assert in_skin + in_flesh == pytest.approx(width, abs=0.002)
     assert in_flesh > in_skin > 0
     assert in_pit == 0
+
+
+# %% the knife in the hand
+
+
+@needs_tracy
+def test_the_right_hand_is_closed_around_the_knife_from_the_start():
+    world = AvocadoCuttingDemonstration(headless=True).build_simulated_world()
+
+    [tracy] = world.get_semantic_annotations_by_type(semantic_annotation_type=Tracy)
+    [knife] = world.get_semantic_annotations_by_type(
+        semantic_annotation_type=CuttingKnife
+    )
+    hand = tracy.right_arm.end_effector
+    closed = hand.get_joint_state_by_type(state_type=GripperState.CLOSE)
+    assert [connection.position for connection in closed.connections] == pytest.approx(
+        list(closed.target_values)
+    )
+    assert knife.root.parent_kinematic_structure_entity == hand.tool_frame

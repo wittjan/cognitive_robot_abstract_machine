@@ -21,7 +21,6 @@ from coraplex.robot_plans.actions.core.pick_up import (
 from coraplex.robot_plans.actions.core.robot_body import (
     MoveManipulatorAction,
     ParkArmsAction,
-    SetGripperAction,
 )
 from coraplex.robot_plans.mixins import HasGraspApproach
 from coraplex.testing import attach_tool
@@ -219,14 +218,17 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
     def build_simulated_world(self) -> World:
         """
         Differs from :meth:`AvocadoDemonstration.build_simulated_world` in fixing a knife
-        to the right gripper and adding, for every cut, a frame marking where to cut and
-        the body that will be cut off.
+        to the right gripper, closed from the start, and adding, for every cut, a frame
+        marking where to cut and the body that will be cut off.
         """
         world = super().build_simulated_world()
         [tracy] = world.get_semantic_annotations_by_type(semantic_annotation_type=Tracy)
         [avocado] = world.get_semantic_annotations_by_type(
             semantic_annotation_type=Avocado
         )
+        tracy.right_arm.end_effector.get_joint_state_by_type(
+            state_type=GripperState.CLOSE
+        ).apply_to(world=world)
         planes = self.cutting_planes(avocado=avocado)
         knife_world = STLParser(
             file_path="package://iai_objects/objects/big-knife.stl"
@@ -330,7 +332,7 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
             semantic_annotation_type=Avocado
         )
         holding_arm, cutting_arm = tracy.left_arm, tracy.right_arm
-        holding_hand, cutting_hand = holding_arm.end_effector, cutting_arm.end_effector
+        holding_hand = holding_arm.end_effector
         grasp = self.grasp_from_above(
             avocado=avocado, distance_from_base=self.holding_distance
         )
@@ -342,11 +344,6 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
             distance=0.0,
         )
         steps = [
-            SetGripperAction(
-                gripper_configuration=cutting_hand.default_configuration(
-                    state_type=GripperState.CLOSE
-                )
-            ),
             GraspingAction(grasp_candidate=grasp, arm=holding_arm),
         ]
         for index, plane in enumerate(self.cutting_planes(avocado=avocado)):

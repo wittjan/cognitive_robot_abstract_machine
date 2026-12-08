@@ -12,15 +12,15 @@ import numpy as np
 import pytest
 from gymnasium.utils.env_checker import check_env
 
-from experiments.avocado_grip_environment.conditions import AvocadoConditions
-from experiments.avocado_grip_environment.environment import (
+from grip_demo.conditions import AvocadoConditions
+from grip_demo.environment import (
     AvocadoGripEnvironment,
     InfoKey,
     ResetOption,
 )
 from semantic_digital_twin.semantic_annotations.qualities.quality import RipenessStage
 
-from ..avocado_handover_demo_test.test_demo import runs_the_physics
+from .test_demo import runs_the_physics
 
 # %% the environment
 

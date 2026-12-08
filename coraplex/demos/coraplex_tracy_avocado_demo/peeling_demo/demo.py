@@ -1,22 +1,28 @@
 """
 Tracy peels strips of skin off an avocado with a knife.
 
-Run with ``python -m experiments.avocado_handover_demo.peeling_demo``.
+Run with ``python demo.py`` from inside this folder.
 """
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# The demos share the modules of the folder above.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import logging
 from dataclasses import dataclass
 
 import numpy as np
 
-from experiments.avocado_handover_demo.cutting import CutThrough
-from experiments.avocado_handover_demo.knife_demo import (
+from cutting import CutThrough
+from knife_demo import (
     AvocadoKnifeDemonstration,
     CuttingPlane,
 )
-from experiments.avocado_handover_demo.peeling import PeelOff
+from peeling_demo.peeling import PeelOff
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,
     AvocadoPeel,

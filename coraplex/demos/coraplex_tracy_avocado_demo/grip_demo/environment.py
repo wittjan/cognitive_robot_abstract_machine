@@ -1,6 +1,6 @@
 """
 A Gymnasium environment in which Tracy's left hand grips an avocado and lifts it without
-squashing it.
+squashing it, registered as ``AvocadoGrip-v0``.
 """
 
 from __future__ import annotations
@@ -19,11 +19,11 @@ from coraplex.robot_plans.actions.core.pick_up import ReachAction
 from cramph.context import StatechartContext
 from cramph.executor import StatechartExecutor, SteppedSimulationPacer
 from cramph.statechart import Statechart
-from experiments.avocado_grip_environment.conditions import (
+from grip_demo.conditions import (
     AvocadoConditions,
     SimulatedAvocado,
 )
-from experiments.avocado_handover_demo.scene import AvocadoDemonstration
+from scene import AvocadoDemonstration
 from giskardpy.motion_control import MotionControl
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from giskardpy.motion_statechart.tasks.gripper import MoveGripper
@@ -611,3 +611,12 @@ class AvocadoGripEnvironment(gymnasium.Env):
             self.renderer.close()
             self.renderer = None
         self.demonstration.tear_down()
+
+
+# %% the registration with Gymnasium
+
+gymnasium.register(
+    id="AvocadoGrip-v0",
+    entry_point="grip_demo.environment:AvocadoGripEnvironment",
+    max_episode_steps=300,
+)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
-from experiments.avocado_grip_environment import avocado_physics
+from grip_demo import avocado_physics
 from krrood.patterns.classproperty import classproperty
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,

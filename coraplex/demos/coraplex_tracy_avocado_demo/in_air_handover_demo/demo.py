@@ -1,12 +1,18 @@
 """
 Tracy's two arms hand an avocado over in the air, without laying it down, in MuJoCo.
 
-Run it with a MuJoCo viewer::
+Run it with a MuJoCo viewer, from inside this folder::
 
-    python -m experiments.avocado_handover_demo.in_air_demo
+    python demo.py
 """
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# The demos share the modules of the folder above.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from dataclasses import dataclass
 
@@ -28,7 +34,7 @@ from coraplex.robot_plans.mixins import HasGraspApproach
 from cramph.composites import Parallel, Sequence
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
-from experiments.avocado_handover_demo.scene import AvocadoDemonstration
+from scene import AvocadoDemonstration
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Pose3Dimensional,

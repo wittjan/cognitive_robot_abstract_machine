@@ -16,15 +16,15 @@ import trimesh
 from scipy.spatial.transform import Rotation
 
 from coraplex.plans.failures import MotionExceededSimulationTimeLimit
-from experiments.avocado_handover_demo.cutting_demo import AvocadoCuttingDemonstration
-from experiments.avocado_handover_demo.demo import AvocadoHandoverDemonstration
-from experiments.avocado_handover_demo.in_air_demo import (
+from cutting_demo.demo import AvocadoCuttingDemonstration
+from handover_demo.demo import AvocadoHandoverDemonstration
+from in_air_handover_demo.demo import (
     AvocadoInAirHandoverDemonstration,
 )
-from experiments.avocado_handover_demo.peeling_demo import (
+from peeling_demo.demo import (
     AvocadoPeelingDemonstration,
 )
-from experiments.avocado_handover_demo.scene import AvocadoDemonstration, SceneFile
+from scene import AvocadoDemonstration, SceneFile
 from semantic_digital_twin.callbacks.callback import StateChangeCallback
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (

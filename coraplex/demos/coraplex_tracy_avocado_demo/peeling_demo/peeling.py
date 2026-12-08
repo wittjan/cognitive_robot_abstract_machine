@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from experiments.avocado_handover_demo.cutting import CutThrough
+from cutting import CutThrough
 from semantic_digital_twin.semantic_annotations.semantic_annotations import AvocadoPeel
 
 logger = logging.getLogger(__name__)

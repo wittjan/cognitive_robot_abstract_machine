@@ -1,12 +1,18 @@
 """
 Tracy's two arms hand an avocado over by laying it on their table in MuJoCo.
 
-Run it with a MuJoCo viewer::
+Run it with a MuJoCo viewer, from inside this folder::
 
-    python -m experiments.avocado_handover_demo.demo
+    python demo.py
 """
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# The demos share the modules of the folder above.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from dataclasses import dataclass
 
@@ -17,7 +23,7 @@ from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from cramph.composites import Sequence
 from cramph.context import StatechartContext
 from cramph.statechart import Statechart
-from experiments.avocado_handover_demo.scene import AvocadoDemonstration
+from scene import AvocadoDemonstration
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Avocado
 
 # %% the demonstration

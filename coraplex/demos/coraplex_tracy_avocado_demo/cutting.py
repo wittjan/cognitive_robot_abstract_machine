@@ -16,7 +16,7 @@ import trimesh
 
 from cramph.data_types import LifeCycleValue, ObservationStateValue
 from cramph.node import StatechartNode, SucceedsOnObservingTrue
-from experiments.avocado_handover_demo.scene import AvocadoDemonstration
+from scene import AvocadoDemonstration
 from semantic_digital_twin.adapters.multi_sim import MujocoBuilder, MujocoSim
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Avocado,

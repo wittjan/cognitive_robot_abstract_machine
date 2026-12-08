@@ -29,15 +29,15 @@ from cramph.composites import Parallel, Sequence
 from cramph.context import StatechartContext
 from cramph.node import StatechartNode
 from cramph.statechart import Statechart
-from experiments.avocado_handover_demo.cutting import CutThrough
-from experiments.avocado_handover_demo.scene import AvocadoDemonstration, SceneFile
-from experiments.tool_based_actions.simple_demo.demo_world import parse_object
+from cutting import CutThrough
+from scene import AvocadoDemonstration, SceneFile
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Point3Dimensional,
     Pose3Dimensional,
 )
+from semantic_digital_twin.adapters.mesh import STLParser
 from semantic_digital_twin.adapters.multi_sim import (
     ContactCategories,
     GravityCompensation,
@@ -207,7 +207,9 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
             semantic_annotation_type=Avocado
         )
         planes = self.cutting_planes(avocado=avocado)
-        knife_world = parse_object("big-knife.stl")
+        knife_world = STLParser(
+            file_path="package://iai_objects/objects/big-knife.stl"
+        ).create_world()
         with knife_world.modify_world():
             knife_world.root.collision = ShapeCollection()
         # Mounted at the pitch of the cuts, the knife cuts while the gripper points down.

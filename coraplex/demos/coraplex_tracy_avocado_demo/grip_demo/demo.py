@@ -1,12 +1,18 @@
 """
 Several Tracys grip an avocado each at the same time, side by side in one MuJoCo viewer.
 
-Run it until the viewer is closed with::
+Run it from inside this folder, until the viewer is closed, with::
 
-    python -m experiments.avocado_grip_environment.demo
+    python demo.py
 """
 
 from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# The demos share the modules of the folder above.
+sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import logging
 import math
@@ -21,7 +27,7 @@ import mujoco.viewer
 import numpy as np
 from gymnasium.vector import AsyncVectorEnv
 
-from experiments.avocado_grip_environment.environment import InfoKey
+from grip_demo.environment import InfoKey
 
 logger = logging.getLogger(__name__)
 
@@ -176,9 +182,7 @@ class AvocadoGripDemonstration:
         """
         scene_count = len(self.grip_shares)
         actions = np.array(self.grip_shares, dtype=np.float32)[:, np.newaxis]
-        make_scene = partial(
-            gymnasium.make, "experiments.avocado_grip_environment:AvocadoGrip-v0"
-        )
+        make_scene = partial(gymnasium.make, "grip_demo.environment:AvocadoGrip-v0")
         with closing(
             AsyncVectorEnv([make_scene] * scene_count, context="spawn")
         ) as scenes:

@@ -5,12 +5,14 @@ MuJoCo.
 
 from __future__ import annotations
 
+import time
 from abc import ABC
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
 import mujoco
+import mujoco.viewer
 import numpy as np
 from scipy.spatial.transform import Rotation
 
@@ -163,6 +165,21 @@ class AvocadoDemonstration(RobotDemonstration, ABC):
             cone=options.cone,
             impratio=options.impratio,
         )
+
+    def tear_down(self) -> None:
+        """
+        Extends :meth:`RobotDemonstration.tear_down` by waiting until the viewer is
+        gone, because it crashes when Python exits before.
+        """
+        simulation = self.simulation
+        super().tear_down()
+        if simulation is None:
+            return
+        viewer = simulation.simulator.renderer
+        if not isinstance(viewer, mujoco.viewer.Handle):
+            return
+        while viewer._sim() is not None:
+            time.sleep(0.01)
 
     @staticmethod
     def modelled_inertial(*, model: mujoco.MjModel, body_name: str) -> Inertial:

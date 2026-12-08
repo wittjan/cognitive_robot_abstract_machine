@@ -32,6 +32,7 @@ from cramph.statechart import Statechart
 from cutting import CutThrough
 from scene import AvocadoDemonstration, SceneFile
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
+from krrood_image.color import Color
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Point3Dimensional,
@@ -56,7 +57,7 @@ from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
     FixedConnection,
 )
-from semantic_digital_twin.world_description.geometry import Box, Color, Scale
+from semantic_digital_twin.world_description.geometry import Box, Scale
 from semantic_digital_twin.world_description.inertial_properties import Inertial
 from semantic_digital_twin.world_description.kinematic_chain import KinematicChain
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
@@ -273,7 +274,7 @@ class AvocadoKnifeDemonstration(AvocadoDemonstration, ABC):
                 x=-0.03, reference_frame=guide
             ),
             scale=Scale(x=0.08, y=0.04, z=plane.stroke_length),
-            color=Color.from_rgba(red=0.0, green=0.0, blue=0.0, opacity=0.0),
+            color=Color.from_red_green_blue(red=0.0, green=0.0, blue=0.0, opacity=0.0),
         )
         box.add_simulator_property(
             simulator_property=MujocoGeom(

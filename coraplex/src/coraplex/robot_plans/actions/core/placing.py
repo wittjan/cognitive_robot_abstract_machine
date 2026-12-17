@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.base import SequentialAction
 from cramph.composites import Parallel
@@ -31,7 +33,7 @@ from semantic_digital_twin.collision_checking.collision_rules import (
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from krrood.patterns.field_metadata import JSONMetadata
-from krrood_spatial_math.spatial_types import Pose
+from krrood_spatial_math.spatial_types import Pose, RotationMatrix
 
 # %% placing a held object
 
@@ -135,6 +137,13 @@ class PlaceAction(
     def variable_poses(self) -> list[Pose]:
         return self._tool_goals.poses
 
+    def placed_object_pose(self) -> Pose:
+        """
+        :return: The pose :attr:`graspable` is put down at, measured when the place
+            starts: :attr:`goal_pose`.
+        """
+        return self.goal_pose
+
     def on_start(self) -> None:
         """
         Differs from :meth:`~coraplex.robot_plans.actions.base.Action.on_start` in also
@@ -151,9 +160,59 @@ class PlaceAction(
             ),
         )
         place_sequence = self.grasp_pose_sequence(
-            reference_T_grasp=grasp.moved_to(self.goal_pose),
+            reference_T_grasp=grasp.moved_to(self.placed_object_pose()),
             end_effector=end_effector,
             grasp_candidate=grasp,
         )
         for variable_pose, pose in zip(self._tool_goals.poses, place_sequence.poses):
             self.set_variable_pose(variable_pose=variable_pose, value=pose)
+
+
+# %% placing an object in front of the robot
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class ForwardReachingPlaceAction(PlaceAction):
+    """
+    Puts down :attr:`graspable` at the position of :attr:`goal_pose`, upright as the
+    goal pose says, but turned so that the gripper points the way the robot's base faces
+    when the place starts, unless the gripper points up or down.
+    """
+
+    steepest_slope: float = np.pi / 4
+    """
+    How far the gripper may point above or below the horizontal, in radians, to still be
+    turned.
+
+    Beyond that, the object is put down turned as it is held.
+    """
+
+    def placed_object_pose(self) -> Pose:
+        """
+        Differs from :meth:`PlaceAction.placed_object_pose` in the yaw, which is not
+        that of :attr:`goal_pose`.
+        """
+        root = self.world.root
+        root_T_goal = self.world.transform(self.goal_pose, root)
+        roll, pitch, _ = root_T_goal.rotation_matrix.rpy
+        upright_R_object = RotationMatrix.from_rpy(roll=roll, pitch=pitch).to_np()
+        object_V_gripper = self.world.transform(
+            self.arm.end_effector.approach_axis, self.graspable.root
+        ).to_np()
+        gripper_x, gripper_y, gripper_z, _ = upright_R_object @ object_V_gripper
+        mobile_base = self.robot.mobile_base
+        root_T_base = mobile_base.root.global_transform.to_np()
+        base_x, base_y, _, _ = root_T_base @ mobile_base.forward_axis.to_np()
+        _, _, yaw = self.graspable.root.global_pose.rotation_matrix.rpy
+        slope = np.arctan2(abs(gripper_z), np.hypot(gripper_x, gripper_y))
+        if slope <= self.steepest_slope:
+            yaw = np.arctan2(base_y, base_x) - np.arctan2(gripper_y, gripper_x)
+        return Pose.from_xyz_rpy(
+            x=root_T_goal.x,
+            y=root_T_goal.y,
+            z=root_T_goal.z,
+            roll=roll,
+            pitch=pitch,
+            yaw=yaw,
+            reference_frame=root,
+        )

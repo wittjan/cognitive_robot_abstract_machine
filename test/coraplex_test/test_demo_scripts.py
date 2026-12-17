@@ -54,6 +54,7 @@ WRAPPERS = [
     DemoWrapper(
         path=DEMOS_ROOT / "coraplex_unitree_g1_warehouse_demo" / "test_demo.py"
     ),
+    DemoWrapper(path=DEMOS_ROOT / "suturo_gpsr_demo" / "test_demo.py"),
 ]
 
 # %% wrapper failure reporting

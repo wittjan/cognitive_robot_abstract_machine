@@ -6,7 +6,7 @@ possible while the steps of each task keep their order.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import combinations, pairwise, product
 
 from ortools.sat.python import cp_model
 
@@ -106,6 +106,7 @@ class RoomVisitModel:
         self.add_visit_constraints()
         self.add_step_constraints()
         self.add_task_order_constraints()
+        self.add_one_hand_constraints()
         self.model.Minimize(sum(self.visit_goes_to.values()))
 
     @property
@@ -181,6 +182,26 @@ class RoomVisitModel:
                 self.model.Add(
                     self.visit_index_of(step) <= self.visit_index_of(next_step)
                 )
+
+    def add_one_hand_constraints(self) -> None:
+        """
+        The robot puts down what it carries for one task before it picks something up
+        for another one, since it holds one object at a time.
+        """
+        for earlier_command, later_command in combinations(self.commands, 2):
+            for earlier, later in product(
+                earlier_command.carries, later_command.carries
+            ):
+                is_in_arrival_order = self.model.NewBoolVar("carries_in_arrival_order")
+                self.model.Add(
+                    self.visit_index_of(earlier.put_down)
+                    <= self.visit_index_of(later.pick_up)
+                ).OnlyEnforceIf(is_in_arrival_order)
+                # Within a visit the steps of the earlier command come first.
+                self.model.Add(
+                    self.visit_index_of(later.put_down)
+                    < self.visit_index_of(earlier.pick_up)
+                ).OnlyEnforceIf(is_in_arrival_order.Not())
 
     def solve(self, search_time_limit: float) -> list[RoomVisit]:
         """

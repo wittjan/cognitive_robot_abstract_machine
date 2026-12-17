@@ -9,7 +9,10 @@ import pytest
 
 from krrood.entity_query_language.factories import a
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
-from coraplex.robot_plans.actions.core.placing import PlaceAction
+from coraplex.robot_plans.actions.core.placing import (
+    PlaceAction,
+    ForwardReachingPlaceAction,
+)
 from cramph.composites import Sequence
 from giskardpy.motion_statechart.tasks.cartesian_tasks import CartesianPose
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
@@ -101,6 +104,42 @@ def test_a_place_puts_the_held_object_on_the_target_however_it_is_held(
     np.testing.assert_allclose(
         placed_milk, target.homogeneous_matrix.to_np(), atol=1e-9
     )
+
+
+def test_a_forward_reaching_place_points_the_gripper_the_way_the_robot_faces(
+    pr2_holding_milk,
+):
+    """
+    The object ends upright at the target's position, reached by a gripper that points
+    the way the base faces, however the robot is turned.
+    """
+    world, robot, milk, extensions = pr2_holding_milk
+    heading = np.pi / 3
+    robot.root.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+        yaw=heading, reference_frame=world.root
+    )
+    target = Pose.from_xyz_rpy(1.2, 0.4, 0.9, reference_frame=world.root)
+    place = _start(
+        ForwardReachingPlaceAction(
+            arm=robot.left_arm, graspable=milk, goal_pose=target
+        ),
+        extensions,
+    )
+
+    end_effector = robot.left_arm.end_effector
+    tool_T_milk = world.transform(milk.root.global_transform, end_effector.tool_frame)
+    root_T_tool = _tool_goals_of(place)[1].goal_pose.evaluate()
+    root_T_milk = root_T_tool @ tool_T_milk.to_np()
+    tool_V_approach = world.transform(
+        end_effector.approach_axis, end_effector.tool_frame
+    )
+    root_V_approach = root_T_tool @ tool_V_approach.to_np()
+
+    np.testing.assert_allclose(
+        root_T_milk[:3, 3], target.position.to_np()[:3], atol=1e-9
+    )
+    np.testing.assert_allclose(root_T_milk[:3, 2], [0, 0, 1], atol=1e-9)
+    assert np.arctan2(root_V_approach[1], root_V_approach[0]) == pytest.approx(heading)
 
 
 def test_a_place_runs_the_grasp_backwards(pr2_holding_milk):

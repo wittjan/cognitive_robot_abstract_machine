@@ -56,10 +56,12 @@ from semantic_digital_twin.semantic_annotations.mixins import (
     HasDrawnGraspsByDefault,
     HasSeatPlaces,
 )
+from semantic_digital_twin.grasping.axial_grasp import AxialGrasp
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.grasping.grasp_strategies import (
     GraspABar,
     GraspAcrossTheLength,
+    GraspAroundTheMiddle,
     GraspStrategy,
     PinchARim,
 )
@@ -96,6 +98,8 @@ from semantic_digital_twin.specifications.semantic_annotations import (
 )
 
 if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
     from semantic_digital_twin.robots.robot_parts import AbstractRobot
     from semantic_digital_twin.world import World
     from semantic_digital_twin.world_description.graph_of_convex_sets.boxes import (
@@ -1014,8 +1018,40 @@ class DrinkingContainer(Container, Tableware): ...
 @dataclass(eq=False)
 class Cup(HasHandle, HasRim, DrinkingContainer, IsPerceivable):
     """
-    A cup.
+    A cup, grasped from the side around its middle unless it has a handle or a rim of
+    its own.
     """
+
+    @classproperty
+    def grasp_strategy(cls) -> GraspStrategy:
+        """
+        Unlike :attr:`~semantic_digital_twin.semantic_annotations.mixins.HasRim.grasp_strategy`,
+        grasping the cup from the side around its middle.
+        """
+        return GraspAroundTheMiddle()
+
+    def grasp_axis_direction(self, *, extents: NDArray[np.float64]) -> Vector3:
+        """
+        Unlike :meth:`~semantic_digital_twin.semantic_annotations.mixins.IsGraspable.grasp_axis_direction`,
+        the root body's z-axis, along which the cup stands upright, however wide it is.
+        """
+        return Vector3.Z()
+
+    def default_grasp_candidates(self) -> list[GraspCandidate]:
+        """
+        Unlike :meth:`~semantic_digital_twin.semantic_annotations.mixins.HasDrawnGraspsByDefault.default_grasp_candidates`,
+        grasps around the middle of the cup from evenly spaced sides, so that one
+        approaches it nearly straight from wherever the robot stands.
+        """
+        position = GraspAroundTheMiddle().position.lower
+        return [
+            AxialGrasp(position=position, angle=float(angle)).grasp_candidate(
+                graspable=self
+            )
+            for angle in np.linspace(
+                0, 2 * np.pi, self.grasp_candidate_count, endpoint=False
+            )
+        ]
 
 
 @dataclass(eq=False)
@@ -1644,8 +1680,9 @@ class SemanticEnvironmentAnnotation(HasRootBody):
         """
         Collect the obstacle bodies to consider within ``search_space``.
 
-        Filters out robot bodies so a robot does not treat itself as an obstacle, and
-        bodies without meaningful collision geometry.
+        Filters out robot bodies so a robot does not treat itself as an obstacle, the
+        bodies a robot's gripper encloses so it does not treat what it holds as one
+        either, and bodies without meaningful collision geometry.
 
         :param search_space: The search space; its reference frame is used to look up
             the owning world.
@@ -1654,7 +1691,17 @@ class SemanticEnvironmentAnnotation(HasRootBody):
         :return: The obstacle bodies to consider.
         """
         world = search_space.reference_frame._world
-        left_out = set(world.robot_bodies_with_collision) | set(excluded_bodies)
+        enclosed_by_grippers = {
+            body
+            for robot in set(world.robot_body_to_robot_mapping.values())
+            for end_effector in robot.all_end_effectors
+            for body in end_effector.enclosed_bodies
+        }
+        left_out = (
+            set(world.robot_bodies_with_collision)
+            | enclosed_by_grippers
+            | set(excluded_bodies)
+        )
         return [body for body in self.bodies_with_collision if body not in left_out]
 
     def build_bloated_obstacle_collection(

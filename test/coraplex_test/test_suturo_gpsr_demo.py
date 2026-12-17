@@ -7,23 +7,32 @@ from __future__ import annotations
 # %% imports
 import importlib.util
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from types import ModuleType
 
 import pytest
-from typing_extensions import Any
+from typing_extensions import Any, Iterator
 
+from coraplex.robot_plans.actions.composite.transporting import (
+    MoveAndPickUpAction,
+    MoveAndPlaceAction,
+)
 from coraplex.robot_plans.task_definitions import Carry
+from cramph.context import StatechartContext
 from cramspeech.planning_core.plan_language import (
     InstructionPlan,
     PlanStep,
     SayToken,
 )
+from cramspeech.speech_recognizer import SpeechRecognizer
 from cramspeech.transcription import Transcript
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point2
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cup,
+    Fridge,
     Human,
     Milk,
 )
@@ -95,11 +104,12 @@ def read_steps(*calls: str) -> list[PlanStep]:
         ('navigate(person="person")', False),
         ('count(object="cup")', True),
         ('count(person="person")', False),
-        ('open(location="refrigerator_1")', False),
+        ('open(location="refrigerator_1")', True),
+        ('close(location="refrigerator_1")', True),
         ('follow(person="person")', False),
     ],
 )
-def test_only_steps_about_objects_and_the_operator_are_supported(
+def test_only_steps_about_objects_furniture_and_the_operator_are_supported(
     mapper: Any, call: str, is_supported: bool
 ) -> None:
     [step] = read_steps(call)
@@ -144,7 +154,7 @@ def test_a_held_object_fits_onto_the_furniture_the_plan_names(
     mapper = demonstration.create_mapper(world=kitchen)
     [place] = read_steps('place(object="milk", location="counter_top_1")')
 
-    pose = mapper.choose_placing_pose(step=place)
+    pose = mapper.choose_placing_pose(location_identifier=place.location)
     held_object = mapper.held_object
     milk.root.parent_connection.origin = stood_at
 
@@ -219,32 +229,120 @@ def test_a_command_holds_its_object_from_the_pick_up_to_the_giving(
     assert (carry.pick_up, carry.put_down) == (at_the_desk, at_the_operator)
 
 
-# %% listening
+# %% doors
+@pytest.fixture
+def holding_mapper(gpsr_demo: ModuleType) -> Any:
+    """
+    A mapper in a kitchen of its own, where the robot holds the milk.
+    """
+    demonstration = gpsr_demo.GpsrDemonstration(plan_model=None)
+    world = demonstration.build_simulated_world()
+    [robot] = world.get_semantic_annotations_by_type(HSRB)
+    [milk] = world.get_semantic_annotations_by_type(Milk)
+    tool_frame = robot.all_arms[0].end_effector.tool_frame
+    with world.modify_world():
+        world.move_branch(milk.root, tool_frame)
+    milk.root.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+        reference_frame=tool_frame
+    )
+    return demonstration.create_mapper(world=world)
+
+
 @pytest.mark.parametrize(
-    "heard, instructions",
-    [
-        (["{name}, bring me the milk."], ["bring me the milk."]),
-        (["Hey {name}.", "Bring me the milk."], ["Bring me the milk."]),
-        (
-            ["{name}, find the cup.", "{name}, find the bowl."],
-            ["find the cup.", "find the bowl."],
-        ),
-        (["See you at the meeting."], []),
-        (
-            ["See you later.", "{name}, find the cup.", "Where is the key?"],
-            ["find the cup."],
-        ),
-    ],
+    ("location", "has_to_open"), [("refrigerator_1", True), ("counter_top_1", False)]
 )
-def test_only_speech_addressed_to_the_robot_is_an_instruction(
-    demonstration: Any, heard: list[str], instructions: list[str]
+def test_only_closed_furniture_is_opened_before_something_goes_inside(
+    holding_mapper: Any, location: str, has_to_open: bool
 ) -> None:
     """
-    Other people in the room talk too, so only what follows the name of the robot
-    counts.
+    The plan model leaves out opening the fridge, so the mapper has to notice.
     """
-    transcripts = [
-        Transcript(text=text.format(name=demonstration.robot_name)) for text in heard
-    ]
+    [place] = read_steps(f'place(object="milk", location="{location}")')
 
-    assert demonstration.collect_instructions(transcripts=transcripts) == instructions
+    assert holding_mapper.has_to_open(step=place) == has_to_open
+
+
+def test_an_open_door_is_not_opened_again(mapper: Any, kitchen: World) -> None:
+    [fridge] = kitchen.get_semantic_annotations_by_type(Fridge)
+    [door] = fridge.doors
+    identifier = "refrigerator_1"
+    assert mapper.named_world.is_closed(identifier=identifier)
+
+    joint = door.movable_joint
+    joint.position = joint.dof.limits.upper.position
+    is_closed = mapper.named_world.is_closed(identifier=identifier)
+    joint.position = joint.dof.limits.lower.position
+
+    assert not is_closed
+
+
+def test_the_hand_is_emptied_for_a_door_and_filled_again_afterwards(
+    holding_mapper: Any,
+) -> None:
+    """
+    The same object is put down before the actions on the door and picked up after them.
+    """
+    context = StatechartContext(world=holding_mapper.robot.root._world)
+    on_the_door = [holding_mapper.create_parking()]
+
+    put_down, _, door_action, pick_up, _ = holding_mapper.create_with_free_hand(
+        actions=on_the_door, identifier="refrigerator_1", context=context
+    )
+
+    assert put_down._type_ is MoveAndPlaceAction
+    assert [door_action] == on_the_door
+    assert pick_up._type_ is MoveAndPickUpAction
+
+
+def test_what_the_robot_holds_needs_no_search(holding_mapper: Any) -> None:
+    [find] = read_steps('find(object="milk")')
+
+    assert holding_mapper.choose_object(step=find) is holding_mapper.held_object
+
+
+# %% listening
+@dataclass(kw_only=True)
+class StoredSpeech(SpeechRecognizer):
+    """
+    Hears stored sentences instead of a microphone.
+    """
+
+    sentences: list[str]
+    """
+    What is said, in order.
+    """
+
+    def hear_utterances(
+        self, *, stop_requested: Event | None = None
+    ) -> Iterator[Transcript]:
+        for sentence in self.sentences:
+            yield Transcript(text=sentence)
+
+
+def test_every_sentence_is_an_instruction_the_robot_carries_out_with_a_muted_microphone(
+    demonstration: Any, kitchen: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sentences = ["Find the cup.", "Bring me the milk."]
+    recognizer = StoredSpeech(sentences=sentences)
+    microphone = recognizer.microphone
+    performed = []
+    open_mute_counts = []
+
+    def record_instructions(*, instructions: list[str], world: World) -> None:
+        """
+        Keep the instructions and how many mutes are open.
+        """
+        performed.extend(instructions)
+        open_mute_counts.append(
+            microphone.begun_mute_count - microphone.ended_mute_count
+        )
+
+    monkeypatch.setattr(demonstration, "recognizer", recognizer)
+    monkeypatch.setattr(demonstration, "perform_step", lambda **_: True)
+    monkeypatch.setattr(demonstration, "perform_instructions", record_instructions)
+
+    demonstration.perform_plan(kitchen)
+
+    assert performed == sentences
+    assert open_mute_counts == [1, 1]
+    assert microphone.begun_mute_count == microphone.ended_mute_count

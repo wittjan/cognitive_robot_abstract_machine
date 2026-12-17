@@ -7,12 +7,12 @@ from __future__ import annotations
 
 # %% import
 import logging
-import re
 from argparse import ArgumentParser
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from enum import StrEnum
+from itertools import groupby
 from pathlib import Path
 
 import mujoco
@@ -43,14 +43,16 @@ from cramspeech.piper import Speaker
 from cramspeech.planning_core.conversation import InstructionPlanner
 from cramspeech.planning_core.exceptions import PlanLanguageError
 from cramspeech.planning_core.plan_language import (
+    CommandPlan,
+    InstructionPlan,
     NavigateToPersonStep,
     PersonName,
     PlanStep,
     SayStep,
     SayToken,
 )
+from cramspeech.speech_detection import SpeechDetector
 from cramspeech.speech_recognizer import SpeechRecognizer
-from cramspeech.transcription import Transcript
 from krrood.patterns.called_positionally import called_positionally
 from krrood.patterns.path_enumeration import PathEnumeration
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
@@ -242,25 +244,9 @@ class GpsrDemonstration(RobotDemonstration):
     Turns the steps of the plans into actions.
     """
 
-    robot_name: str = "Toya"
-    """
-    What the operator calls the robot by, so that it ignores other speech in the room.
-    """
-
-    question: str = "What can I do for you? Please start with my name, Toya."
+    question: str = "What can I do for you?"
     """
     What the robot asks the operator before it listens.
-    """
-
-    listening_timeout: float = 60.0
-    """
-    Seconds of silence after the question until the demonstration ends.
-    """
-
-    pause_after_instructions: float = 5.0
-    """
-    Seconds of silence after an instruction until the robot stops waiting for another
-    one and starts.
     """
 
     collision_avoidance: bool = True
@@ -282,11 +268,6 @@ class GpsrDemonstration(RobotDemonstration):
     """
     Long enough for a drive from one end of the kitchen to the other, which is a single
     action.
-    """
-
-    scene_joints_movable: bool = False
-    """
-    Whether the doors and drawers of the kitchen can move.
     """
 
     friction_cone: mujoco.mjtCone = mujoco.mjtCone.mjCONE_ELLIPTIC
@@ -446,8 +427,8 @@ class GpsrDemonstration(RobotDemonstration):
     @called_positionally
     def perform_plan(self, world: World) -> None:
         """
-        Drive to the operator and carry out what they ask for, by voice again and again
-        until they say nothing more.
+        Drive to the operator and carry out what they ask for, by voice one instruction
+        after the other until the demonstration is interrupted.
         """
         self.drive_to_operator(world=world)
         if self.recognizer is None:
@@ -455,9 +436,13 @@ class GpsrDemonstration(RobotDemonstration):
                 instructions=self.written_instructions, world=world
             )
             return
-        while instructions := self.hear_instructions(world=world):
-            self.perform_instructions(instructions=instructions, world=world)
-            self.drive_to_operator(world=world)
+        self.ask_for_instruction(world=world)
+        with closing(self.recognizer.hear_utterances()) as transcripts:
+            for heard in transcripts:
+                with self.recognizer.microphone.mute():
+                    self.perform_instructions(instructions=[heard.text], world=world)
+                    self.drive_to_operator(world=world)
+                    self.ask_for_instruction(world=world)
 
     def drive_to_operator(self, *, world: World) -> None:
         """
@@ -484,54 +469,14 @@ class GpsrDemonstration(RobotDemonstration):
             speaker=self.speaker,
         )
 
-    def hear_instructions(self, *, world: World) -> list[str]:
+    def ask_for_instruction(self, *, world: World) -> None:
         """
-        Ask the operator what to do and listen until they pause after their last
-        instruction. The microphone is closed while the robot speaks and acts.
-
-        :return: The instructions in spoken order, none if the operator said nothing.
+        Ask the operator what to do and expect the names of what is in the world now.
         """
         mapper = self.create_mapper(world=world)
-        self.recognizer.transcriber.hotwords = [
-            self.robot_name,
-            *mapper.named_world.vocabulary,
-        ]
+        self.recognizer.transcriber.hotwords = mapper.named_world.vocabulary
         self.perform_step(step=SayStep(text=self.question), mapper=mapper, world=world)
-        silence = 0.0
-        while silence < self.listening_timeout:
-            with closing(
-                self.recognizer.hear_utterances_until_quiet(
-                    timeout=self.pause_after_instructions
-                )
-            ) as transcripts:
-                instructions = self.collect_instructions(transcripts=transcripts)
-            if instructions:
-                return instructions
-            silence += self.pause_after_instructions
-        return []
-
-    def collect_instructions(self, *, transcripts: Iterable[Transcript]) -> list[str]:
-        """
-        :param transcripts: What was said in the room, in spoken order.
-        :return: What was said after :attr:`robot_name`, or right after an utterance that
-            ends with it, up to the first speech after that without the name.
-        """
-        instructions = []
-        was_called = False
-        for heard in transcripts:
-            call = re.search(
-                rf"\b{re.escape(self.robot_name)}\w*\W*", heard.text, re.IGNORECASE
-            )
-            if call is None and instructions:
-                break
-            if call is None and not was_called:
-                logger.info("Ignored: %s", heard.text)
-                continue
-            was_called = True
-            instruction = heard.text if call is None else heard.text[call.end() :]
-            if instruction:
-                instructions.append(instruction)
-        return instructions
+        logger.info("Listening")
 
     def perform_instructions(
         self, *, instructions: Iterable[str], world: World
@@ -570,7 +515,13 @@ class GpsrDemonstration(RobotDemonstration):
             logger.warning("The plan model wrote no plan: %s", conversation)
             self.refuse(reason=SayToken.CANNOT_DO, mapper=mapper, world=world)
             return []
-        plan = conversation.plan_turn.plan
+        # The plan model repeats a step many times when it does not understand.
+        plan = InstructionPlan(
+            commands=tuple(
+                CommandPlan(steps=tuple(step for step, _ in groupby(command.steps)))
+                for command in conversation.plan_turn.plan.commands
+            )
+        )
         logger.info("Plan:\n%s", plan.to_python_text())
         commands = []
         for command in plan.commands:
@@ -660,8 +611,9 @@ def main(
         microphone.
     :param plan_model: Writes the plans, None to download the plan model.
     :param headless: Whether MuJoCo and RoboKudo run without windows of their own.
-    :param simulates_physics: Whether MuJoCo simulates the motions and RoboKudo sees,
-        rather than the world following every command and the robot knowing the world.
+    :param simulates_physics: Whether MuJoCo simulates the motions, with doors and
+        drawers that do not move, and RoboKudo sees, rather than the world following
+        every command and the robot knowing the world.
     :param speaks: Whether the robot is heard on this computer.
     :return: The world the instructions were carried out in.
     """
@@ -677,9 +629,14 @@ def main(
     return GpsrDemonstration(
         plan_model=plan_model,
         written_instructions=instructions,
-        recognizer=SpeechRecognizer() if instructions is None else None,
+        recognizer=(
+            SpeechRecognizer(detector=SpeechDetector(speech_threshold=0.7))
+            if instructions is None
+            else None
+        ),
         speaker=Speaker() if speaks else None,
         headless=headless,
+        scene_joints_movable=not simulates_physics,
         executor_type=(
             ForwardDrivingPlanExecutor
             if simulates_physics

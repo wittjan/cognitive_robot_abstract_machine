@@ -49,11 +49,11 @@ python demo.py                                       # spoken instructions
 python demo.py --physics "Bring me the milk."        # in MuJoCo, seeing through RoboKudo
 ```
 
-Spoken instructions need a microphone that is the default sound input of this computer. Wait until
-the robot asks "What can I do for you?", then start every instruction with its name: "Toya, bring me
-the milk." It ignores speech without the name. It starts after 5 s of silence or when somebody else
-speaks, carries out everything it heard together, drives back to the operator and asks again. It ends
-after 60 s without an instruction.
+Spoken instructions need a microphone that is the default sound input of this computer. It is open
+from the start: when the robot has asked "What can I do for you?", say what it should do. It starts
+1.5 s after you stop speaking, comes back when it is done, and asks again, until you press Ctrl+C.
+The microphone is muted while the robot speaks and acts. It takes everything it hears in between as
+an instruction, so other people should be quiet then.
 
 You hear the robot on the default sound output of the computer that runs the demo, also while
 you watch it in cramera. The voice is "Jenny (Dioco)".
@@ -84,12 +84,18 @@ loaded. MuJoCo and RoboKudo open no windows unless `main` is called with `headle
 | `pick_up` | `MoveAndPickUpAction` |
 | `place` | `MoveAndPlaceAction` with a `ForwardReachingPlaceAction` |
 | `give` | the drive to the operator and `TalkAction`; the robot keeps the object in its hand |
+| `open`, `close` | `MoveAndOpenAction`, `CloseAction` on the first door, or the first drawer of furniture without a door; not with `--physics` |
 | `count` objects | `ParkArmsAction`; the objects are counted in the world model, without looking |
 | `say` | `TalkAction`, which logs the sentence, and `Speaker`, which says it on this computer |
 
-The plan model also writes `open`, `close`, `find_out`, `answer_question`, `guide` and
+The plan model also writes `find_out`, `answer_question`, `guide` and
 `follow`, and looks for people. The robot cannot do these yet: it says so and leaves out the
 command.
 
 The simulated operator cannot take anything, so after `give` the hand stays full and the robot
 refuses to pick up another object. Ask it to bring something last, and only once per run.
+
+A door needs the hand of the robot. If it holds something, it puts it down on open furniture in the
+same room, opens or closes the door, and picks it up again. It opens closed furniture by itself
+before it puts something inside. The fridge has no shelf: what the robot puts inside hangs in the
+middle of it.

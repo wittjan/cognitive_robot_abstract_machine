@@ -13,6 +13,7 @@ from itertools import groupby
 import numpy
 from typing_extensions import Callable
 
+from coraplex.datastructures.enums import DetectionTechnique
 from coraplex.locations.locations import NavigableLocation, ReachabilityLocation
 from coraplex.robot_plans.actions.base import Action
 from coraplex.robot_plans.actions.composite.carrying import CarryAction
@@ -22,9 +23,12 @@ from coraplex.robot_plans.actions.composite.searching import (
     SearchSurfaceAction,
 )
 from coraplex.robot_plans.actions.composite.transporting import (
+    MoveAndOpenAction,
     MoveAndPickUpAction,
     MoveAndPlaceAction,
 )
+from coraplex.robot_plans.actions.core.container import CloseAction
+from coraplex.robot_plans.actions.core.misc import DetectAction
 from coraplex.robot_plans.actions.core.navigation import (
     FaceAtAction,
     GetReadyToDriveAction,
@@ -42,6 +46,7 @@ from cramph.threaded_nodes import FunctionCall
 from cramspeech.inference.world_reader import ReadWorld, WorldGraphReader
 from cramspeech.piper import Speaker
 from cramspeech.planning_core.plan_language import (
+    CloseStep,
     CommandPlan,
     CountObjectsStep,
     FindObjectStep,
@@ -49,6 +54,7 @@ from cramspeech.planning_core.plan_language import (
     NavigateToLocationStep,
     NavigateToPersonStep,
     ObjectSuperlative,
+    OpenStep,
     PersonName,
     PickUpStep,
     PlaceStep,
@@ -82,6 +88,8 @@ from semantic_digital_twin.semantic_annotations.mixins import (
     IsGraspable,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Door,
+    Drawer,
     Floor,
     Human,
     Room,
@@ -289,6 +297,34 @@ class NamedWorld:
             if isinstance(surface, HasSupportingSurface)
         ]
 
+    def find_closures(self, *, identifier: str) -> list[Door | Drawer]:
+        """
+        :param identifier: The identifier of a place or a room.
+        :return: The doors, then the drawers, of the place that can be moved by a
+            handle, none for a room.
+        """
+        closures = self.reader.furniture_closures.get(
+            self.locations_by_identifier[identifier], []
+        )
+        return sorted(
+            (
+                closure
+                for closure in closures
+                if closure.handle is not None and closure.movable_joint is not None
+            ),
+            key=lambda closure: isinstance(closure, Drawer),
+        )
+
+    def is_closed(self, *, identifier: str) -> bool:
+        """
+        :param identifier: The identifier of a place or a room.
+        :return: Whether the place can be opened and nothing of it stands open.
+        """
+        closures = self.find_closures(identifier=identifier)
+        return bool(closures) and not any(
+            self.reader.is_open(closure=closure) for closure in closures
+        )
+
 
 # %% turning plan steps into actions
 @dataclass(kw_only=True)
@@ -382,6 +418,8 @@ class StepMapper:
             FindObjectStep: self.create_search,
             PickUpStep: self.create_pick_up,
             PlaceStep: self.create_placing,
+            OpenStep: self.create_opening,
+            CloseStep: self.create_closing,
             GiveStep: self.create_hand_over,
             CountObjectsStep: self.create_count,
             SayStep: self.create_saying,
@@ -418,11 +456,23 @@ class StepMapper:
                 self.choose_object(step=step) is None
             ):
                 return SayToken.NOT_FOUND
-            case PickUpStep() if self.held_object is not None:
+            case PickUpStep() if self.held_object not in (
+                None,
+                self.choose_object(step=step),
+            ):
+                return SayToken.CANNOT_DO
+            case OpenStep() | CloseStep() if not self.named_world.find_closures(
+                identifier=step.location
+            ) or not self.can_free_hand(identifier=step.location):
                 return SayToken.CANNOT_DO
             case GiveStep() if self.held_object is None:
                 return SayToken.CANNOT_DO
-            case PlaceStep() if self.choose_placing_pose(step=step) is None:
+            case PlaceStep() if self.choose_placing_pose(
+                location_identifier=step.location
+            ) is None or (
+                self.has_to_open(step=step)
+                and not self.can_free_hand(identifier=step.location)
+            ):
                 return SayToken.CANNOT_DO
             case _:
                 return None
@@ -438,7 +488,7 @@ class StepMapper:
         locations = []
         for step in command.steps:
             match step:
-                case NavigateToLocationStep() | PlaceStep():
+                case NavigateToLocationStep() | PlaceStep() | OpenStep() | CloseStep():
                     location = step.location
                 case NavigateToPersonStep() | GiveStep():
                     location = self.named_world.find_room_identifier(item=self.operator)
@@ -519,40 +569,33 @@ class StepMapper:
         :param goal_location_identifier: The room or place it arrives at.
         :return: The drive there around the furniture, with the arm held close and low.
         """
-        start = Pose2D(
-            self.find_standing_point(
-                floor=self.named_world.get_room(
-                    identifier=self.named_world.snapshot.robot_location
-                ).floor,
-                close_to=Point2.from_pose(self.robot.root.global_pose),
-            ),
-            yaw=float(self.robot.root.global_pose.yaw),
-        )
         self.location_identifier = goal_location_identifier
         return [
             GetReadyToDriveAction(),
             self.create_parking(),
             PathPlanningNavigateAction(
-                start=start,
+                start=self.find_standing_pose(),
                 planar_goal_pose=goal,
                 obstacle_clearance=self.driving_clearance,
                 threshold=self.waypoint_threshold,
             ),
         ]
 
-    def find_standing_point(self, *, floor: Floor, close_to: Point2) -> Point2:
+    def find_standing_pose(self) -> Pose2D:
         """
-        :param floor: The floor to stand on.
-        :param close_to: The point to stand close to.
-        :return: The point of the free floor closest to it, in the world's root frame.
+        :return: The pose closest to the robot at which its base is clear of everything,
+            turned the way it is turned now.
         """
-        world = floor.root._world
-        free_space = floor.navigable_space(
+        world = self.robot.root._world
+        robot_pose = self.robot.root.global_pose
+        room = self.named_world.get_room(
+            identifier=self.named_world.snapshot.robot_location
+        )
+        free_space = room.floor.navigable_space(
             robot=self.robot, margin=self.standing_clearance
         )
-        return world.transform(
-            free_space.nearest_free_point(point=close_to), world.root
-        )
+        point = free_space.nearest_free_point(point=Point2.from_pose(robot_pose))
+        return Pose2D(world.transform(point, world.root), yaw=float(robot_pose.yaw))
 
     def create_parking(self) -> ParkArmsAction:
         """
@@ -565,8 +608,16 @@ class StepMapper:
     def choose_object(self, *, step: FindObjectStep | PickUpStep) -> IsGraspable | None:
         """
         :param step: The step naming an object.
-        :return: The object at the robot's place the step is about, None if none is.
+        :return: The object in the hand of the robot or at its place the step is about,
+            None if there is none.
         """
+        held = self.held_object
+        if (
+            held is not None
+            and singular(step.item_name.casefold())
+            in self.named_world.item_nodes[held].names
+        ):
+            return held
         matches = self.named_world.find_objects(
             words=step.item_name,
             location_identifier=self.location_identifier,
@@ -589,11 +640,16 @@ class StepMapper:
         if step.superlative is not None:
             self.result = node.label
         self.found_object = item
+        if item is self.held_object:
+            return [self.create_parking()]
+        if node.is_enclosed:
+            return self.create_look_inside(item=item, context=context)
         location = self.named_world.locations_by_identifier[self.location_identifier]
         self.location_identifier = node.place_identifier
         if isinstance(location, Room):
             return [
                 self.create_parking(),
+                NavigateAction(planar_goal_pose=self.find_standing_pose()),
                 SearchRoomAction(
                     object_type=type(item),
                     room=location,
@@ -604,6 +660,7 @@ class StepMapper:
         room = self.named_world.get_room(identifier=node.place_identifier)
         return [
             self.create_parking(),
+            NavigateAction(planar_goal_pose=self.find_standing_pose()),
             SearchSurfaceAction(
                 object_type=type(item),
                 surface=self.named_world.find_surfaces(
@@ -611,6 +668,35 @@ class StepMapper:
                 )[0],
                 floors=[room.floor],
                 obstacle_clearance=self.driving_clearance,
+            ),
+        ]
+
+    def create_look_inside(
+        self, *, item: IsGraspable, context: StatechartContext
+    ) -> list[StatechartNode]:
+        """
+        :param item: An object inside furniture with doors or drawers.
+        :param context: The context the actions run in.
+        :return: The opening of the furniture if it is closed, the drive to its front and
+            the look at the object inside.
+        """
+        place_identifier = self.named_world.item_nodes[item].place_identifier
+        item_pose = Pose(reference_frame=item.root)
+        return [
+            *self.create_opening(
+                step=OpenStep(location=place_identifier), context=context
+            ),
+            *self.create_drive_to_location(
+                step=NavigateToLocationStep(location=place_identifier), context=context
+            ),
+            FaceAndLookAtAction(
+                face_at=FaceAtAction(look_target=item_pose),
+                look_at=LookAtAction(look_target=item_pose),
+            ),
+            DetectAction(
+                technique=DetectionTechnique.TYPES,
+                object_sem_annotation=type(item),
+                accept_first_if_multiple=True,
             ),
         ]
 
@@ -655,11 +741,24 @@ class StepMapper:
         """
         :param step: The step naming the object.
         :param context: The context the actions run in.
+        :return: The pick-up, only parking the arm if the robot holds the object.
+        """
+        item = self.choose_object(step=step)
+        if item is self.held_object:
+            return [self.create_parking()]
+        return self.create_taking(item=item, context=context)
+
+    def create_taking(
+        self, *, item: IsGraspable, context: StatechartContext
+    ) -> list[StatechartNode]:
+        """
+        :param item: The object to take into the hand.
+        :param context: The context the actions run in.
         :return: The pick-up from where the object can be reached.
         """
         return [
             MoveAndPickUpAction.from_graspable_by_closest_grasps(
-                graspable=self.choose_object(step=step),
+                graspable=item,
                 arm=self.arm,
                 context=context,
                 free_floor_clearance=self.driving_clearance,
@@ -673,9 +772,43 @@ class StepMapper:
         """
         :param step: The step naming where the held object goes.
         :param context: The context the actions run in.
-        :return: The placing from where the chosen pose can be reached.
+        :return: The placing, after opening the place if it is closed.
         """
-        goal_pose = self.choose_placing_pose(step=step)
+        goal_pose = self.choose_placing_pose(location_identifier=step.location)
+        self.location_identifier = step.location
+        opening = (
+            self.create_opening(step=OpenStep(location=step.location), context=context)
+            if self.has_to_open(step=step)
+            else []
+        )
+        return [
+            *opening,
+            *self.create_putting_down(goal_pose=goal_pose, context=context),
+        ]
+
+    def has_to_open(self, *, step: PlaceStep) -> bool:
+        """
+        :param step: A step naming a place the held object fits.
+        :return: Whether the object goes inside the place, below its top, and the place
+            is closed.
+        """
+        if not self.named_world.is_closed(identifier=step.location):
+            return False
+        furniture = self.named_world.locations_by_identifier[step.location]
+        box = furniture.as_bounding_box_collection_in_frame(
+            furniture.root._world.root
+        ).bounding_box()
+        goal_pose = self.choose_placing_pose(location_identifier=step.location)
+        return float(goal_pose.z) < box.max_z
+
+    def create_putting_down(
+        self, *, goal_pose: Pose, context: StatechartContext
+    ) -> list[StatechartNode]:
+        """
+        :param goal_pose: Where the held object goes.
+        :param context: The context the actions run in.
+        :return: The placing from where the pose can be reached.
+        """
         standing_position = variable(
             Pose2D,
             domain=NavigableLocation(
@@ -687,7 +820,6 @@ class StepMapper:
                 obstacle_clearance=self.driving_clearance,
             ),
         )
-        self.location_identifier = step.location
         return [
             a(MoveAndPlaceAction)(
                 carry=a(CarryAction)(
@@ -720,9 +852,9 @@ class StepMapper:
             *self.create_talking(sentence=f"Here is the {label}."),
         ]
 
-    def choose_placing_pose(self, *, step: PlaceStep) -> Pose | None:
+    def choose_placing_pose(self, *, location_identifier: str) -> Pose | None:
         """
-        :param step: The step naming a place.
+        :param location_identifier: The room or place to put the held object down in.
         :return: The free spot there closest to the robot, None if there is none or the
             hand is empty.
         """
@@ -731,7 +863,9 @@ class StepMapper:
         close_to = Point2.from_pose(self.robot.root.global_pose)
         poses = [
             self.find_free_pose(surface=surface, close_to=close_to)
-            for surface in self.named_world.find_surfaces(identifier=step.location)
+            for surface in self.named_world.find_surfaces(
+                identifier=location_identifier
+            )
         ]
         return min(
             (pose for pose in poses if pose is not None),
@@ -779,6 +913,105 @@ class StepMapper:
             z=top - float(mesh.bounds[0][2]),
             reference_frame=world.root,
         )
+
+    # %% opening and closing
+
+    def create_opening(
+        self, *, step: OpenStep, context: StatechartContext
+    ) -> list[StatechartNode]:
+        """
+        :param step: The step naming the furniture.
+        :param context: The context the actions run in.
+        :return: The opening of its first door, or first drawer if it has no door, only
+            parking the arm if it stands open.
+        """
+        self.location_identifier = step.location
+        if not self.named_world.is_closed(identifier=step.location):
+            return [self.create_parking()]
+        [closure, *_] = self.named_world.find_closures(identifier=step.location)
+        return self.create_with_free_hand(
+            actions=[
+                MoveAndOpenAction.from_handle_by_closest_grasps(
+                    handle=closure.handle, arm=self.arm, context=context
+                ),
+                self.create_parking(),
+            ],
+            identifier=step.location,
+            context=context,
+        )
+
+    def create_closing(
+        self, *, step: CloseStep, context: StatechartContext
+    ) -> list[StatechartNode]:
+        """
+        :param step: The step naming the furniture.
+        :param context: The context the actions run in.
+        :return: The closing of each of its doors and drawers that stands open, only
+            parking the arm if none does.
+        """
+        self.location_identifier = step.location
+        if self.named_world.is_closed(identifier=step.location):
+            return [self.create_parking()]
+        open_closures = [
+            closure
+            for closure in self.named_world.find_closures(identifier=step.location)
+            if self.named_world.reader.is_open(closure=closure)
+        ]
+        return self.create_with_free_hand(
+            actions=[
+                action
+                for closure in open_closures
+                for action in (
+                    CloseAction.from_handle(handle=closure.handle, arm=self.arm),
+                    self.create_parking(),
+                )
+            ],
+            identifier=step.location,
+            context=context,
+        )
+
+    def choose_pose_aside(self, *, identifier: str) -> Pose | None:
+        """
+        :param identifier: A piece of furniture.
+        :return: Where to put the held object down on open furniture in the same room,
+            None if it fits nowhere or the hand is empty.
+        """
+        place = self.named_world.snapshot.world_graph.places_by_identifier[identifier]
+        return self.choose_placing_pose(location_identifier=place.room_identifier)
+
+    def can_free_hand(self, *, identifier: str) -> bool:
+        """
+        :param identifier: The furniture the hand is needed for.
+        :return: Whether the hand is empty or can put down what it holds.
+        """
+        return (
+            self.held_object is None
+            or self.choose_pose_aside(identifier=identifier) is not None
+        )
+
+    def create_with_free_hand(
+        self,
+        *,
+        actions: list[StatechartNode],
+        identifier: str,
+        context: StatechartContext,
+    ) -> list[StatechartNode]:
+        """
+        :param actions: Actions that need the hand.
+        :param identifier: The furniture they act on.
+        :param context: The context the actions run in.
+        :return: The actions, with the held object, if there is one, put down in the
+            same room before them and picked up again afterwards.
+        """
+        held = self.held_object
+        if held is None:
+            return actions
+        goal_pose = self.choose_pose_aside(identifier=identifier)
+        return [
+            *self.create_putting_down(goal_pose=goal_pose, context=context),
+            *actions,
+            *self.create_taking(item=held, context=context),
+        ]
 
     # %% speaking
 

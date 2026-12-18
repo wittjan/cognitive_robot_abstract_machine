@@ -15,10 +15,16 @@ from types import ModuleType
 import pytest
 from typing_extensions import Any, Iterator
 
+from coraplex.robot_plans.actions.composite.searching import (
+    SearchRoomAction,
+    SearchSurfaceAction,
+)
 from coraplex.robot_plans.actions.composite.transporting import (
     MoveAndPickUpAction,
     MoveAndPlaceAction,
 )
+from coraplex.robot_plans.actions.core.container import CloseAction
+from coraplex.robot_plans.actions.core.navigation import PathPlanningNavigateAction
 from coraplex.robot_plans.task_definitions import Carry
 from cramph.context import StatechartContext
 from cramspeech.planning_core.plan_language import (
@@ -28,6 +34,7 @@ from cramspeech.planning_core.plan_language import (
 )
 from cramspeech.speech_recognizer import SpeechRecognizer
 from cramspeech.transcription import Transcript
+from krrood.entity_query_language.query.match import Match
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point2
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
@@ -298,6 +305,75 @@ def test_what_the_robot_holds_needs_no_search(holding_mapper: Any) -> None:
     [find] = read_steps('find(object="milk")')
 
     assert holding_mapper.choose_object(step=find) is holding_mapper.held_object
+
+
+def test_surface_search_restricts_detection_to_its_room(
+    mapper: Any, kitchen: World
+) -> None:
+    """
+    Finding an object on a surface passes its enclosing room to
+    :class:`SearchSurfaceAction` via :attr:`SearchSurfaceAction.detection_room`.
+    """
+    [find] = read_steps('find(object="milk")')
+    mapper.location_identifier = "cooking_table_1"
+    context = StatechartContext(world=kitchen)
+
+    actions = mapper.create_actions(step=find, context=context)
+
+    search = actions[-1]
+    assert isinstance(search, SearchSurfaceAction)
+    assert search.detection_room is mapper.named_world.get_room(
+        identifier="cooking_table_1"
+    )
+
+
+def test_counting_objects_in_a_room_searches_the_room(
+    mapper: Any, kitchen: World
+) -> None:
+    """
+    Counting objects in a room emits a :class:`SearchRoomAction` for that room and
+    records the number of matches in the mapper result.
+    """
+    [count] = read_steps('count(object="object")')
+    mapper.location_identifier = "bedroom_1"
+    context = StatechartContext(world=kitchen)
+
+    actions = mapper.create_actions(step=count, context=context)
+
+    search = actions[-1]
+    assert isinstance(search, SearchRoomAction)
+    assert search.room is mapper.named_world.get_room(identifier="bedroom_1")
+    assert mapper.result == "3"
+
+
+def test_closing_open_furniture_navigates_to_it_before_closing(
+    mapper: Any, kitchen: World
+) -> None:
+    """
+    When a door joint is already open, the mapper schedules
+    :class:`PathPlanningNavigateAction` ahead of :class:`CloseAction`.
+    """
+    [fridge] = kitchen.get_semantic_annotations_by_type(Fridge)
+    [door] = fridge.doors
+    joint = door.movable_joint
+    joint.position = joint.dof.limits.upper.position
+    [close] = read_steps('close(location="refrigerator_1")')
+    context = StatechartContext(world=kitchen)
+
+    actions = mapper.create_actions(step=close, context=context)
+    joint.position = joint.dof.limits.lower.position
+
+    navigation_index = next(
+        index
+        for index, action in enumerate(actions)
+        if isinstance(action, PathPlanningNavigateAction)
+    )
+    close_index = next(
+        index
+        for index, action in enumerate(actions)
+        if isinstance(action, Match) and action._type_ is CloseAction
+    )
+    assert navigation_index < close_index
 
 
 # %% listening

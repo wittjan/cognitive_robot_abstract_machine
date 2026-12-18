@@ -1,11 +1,11 @@
 """
-The HSR carries out the instructions of an operator in a simulated kitchen; see the
-README for how to run it.
+The HSR carries out the instructions of an operator in a kinematically simulated
+kitchen; see the README for how to run it and ``mujoco_demo.py`` for MuJoCo physics.
 """
 
 from __future__ import annotations
 
-# %% import
+# %% imports
 import logging
 from argparse import ArgumentParser
 from contextlib import closing
@@ -15,21 +15,14 @@ from enum import StrEnum
 from itertools import groupby
 from pathlib import Path
 
-import mujoco
 import numpy
 from huggingface_hub import hf_hub_download
 from typing_extensions import Iterable
 
-import coraplex
 from coraplex.demonstrations import RobotDemonstration
 from coraplex.plans.context_extensions import RobotAccess
-from coraplex.plans.executors import (
-    ForwardDrivingPlanExecutor,
-    KinematicallySimulatedPlanExecutor,
-)
-from coraplex.plans.plan_transformation import PlanRewriting
+from coraplex.plans.plan_transformation import PlanRewriting, PlanTransformation
 from coraplex.robot_plans.plan_transformations import (
-    DetectWithRoboKudo,
     GetReadyToDriveToPickUp,
     LiftHandAboveSupportBeforePickUp,
 )
@@ -56,16 +49,13 @@ from cramspeech.speech_recognizer import SpeechRecognizer
 from krrood.patterns.called_positionally import called_positionally
 from krrood.patterns.path_enumeration import PathEnumeration
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
-from robokudo.analysis_engine_process import AnalysisEngineModule, AnalysisEngineProcess
-from robokudo.io.simulated_camera import RoboKudoSimulatedPerception
-from semantic_digital_twin.adapters.multi_sim import MujocoSim
 from semantic_digital_twin.adapters.package_resolver import SearchPathFileResolver
 from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.collision_checking.collision_rules import (
     AllowCollisionBetweenGroups,
 )
 from semantic_digital_twin.predefined_maps.kitchen_environment import KitchenEnvironment
-from semantic_digital_twin.robots.hsrb import HSRB, HSRBHeadRGBDCamera
+from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
 from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
@@ -89,7 +79,6 @@ from semantic_digital_twin.specifications.semantic_annotations import (
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import FixedConnection
-from semantic_digital_twin.world_description.contact import ContactParameters
 from semantic_digital_twin.world_description.world_entity import SemanticAnnotation
 from step_mapper import NamedWorld, StayInRoom, StepMapper
 
@@ -101,7 +90,7 @@ logger = logging.getLogger(__name__)
 
 class SurfaceName(StrEnum):
     """
-    The bodies of the kitchen the objects stand on.
+    The kitchen surfaces the loose objects stand on.
     """
 
     DESK = "desk"
@@ -120,7 +109,7 @@ class SceneFile(PathEnumeration):
     The meshes of the objects and the model of the operator.
     """
 
-    OBJECTS = Path(coraplex.__file__).parents[2] / "resources" / "objects"
+    OBJECTS = Path(__file__).resolve().parents[2] / "resources" / "objects"
     """
     The directory of the models.
     """
@@ -175,18 +164,70 @@ class SceneFile(PathEnumeration):
         )
 
 
+class PlanModelSource(StrEnum):
+    """
+    The Hugging Face repository and weights file of the default plan model.
+    """
+
+    REPOSITORY = "wijan/better-plan-v2"
+    """
+    The Hugging Face repository holding the quantized plan model.
+    """
+
+    FILENAME = "plan_model_q4_k_m.gguf"
+    """
+    The GGUF weights file inside :attr:`REPOSITORY`.
+    """
+
+
+class CommandLineOption(StrEnum):
+    """
+    The command-line arguments accepted by this demonstration.
+    """
+
+    INSTRUCTIONS = "instructions"
+    """
+    Written instructions passed directly on the command line.
+    """
+
+
 # %% the demonstration
 
 
 @dataclass(kw_only=True)
 class GpsrDemonstration(RobotDemonstration):
     """
-    The HSR carries out the instructions of an operator.
+    The HSR carries out the instructions of an operator in the kitchen environment.
     """
 
     plan_model: InstructionPlanner
     """
     Writes the plan for an instruction.
+    """
+
+    written_instructions: Iterable[str] | None = None
+    """
+    What the operator asks for, ``None`` to listen with :attr:`recognizer` instead.
+    """
+
+    recognizer: SpeechRecognizer | None = None
+    """
+    Hears the operator when there are no :attr:`written_instructions`.
+    """
+
+    speaker: Speaker | None = None
+    """
+    Says what the robot says out loud on this computer, ``None`` to only log it.
+    """
+
+    mapper_type: type[StepMapper] = StepMapper
+    """
+    Turns the steps of the plans into actions.
+    """
+
+    question: str = "What can I do for you?"
+    """
+    What the robot asks the operator before it listens.
     """
 
     robot_start: HomogeneousTransformationMatrix = field(
@@ -224,36 +265,6 @@ class GpsrDemonstration(RobotDemonstration):
     The objects in the scene, by the name of the surface they are spread along.
     """
 
-    written_instructions: Iterable[str] | None = None
-    """
-    What the operator asks for, None to listen with the recognizer instead.
-    """
-
-    recognizer: SpeechRecognizer | None = None
-    """
-    Hears the operator when there are no :attr:`written_instructions`.
-    """
-
-    speaker: Speaker | None = None
-    """
-    Says what the robot says out loud on this computer, None to only log it.
-    """
-
-    mapper_type: type[StepMapper] = StepMapper
-    """
-    Turns the steps of the plans into actions.
-    """
-
-    question: str = "What can I do for you?"
-    """
-    What the robot asks the operator before it listens.
-    """
-
-    collision_avoidance: bool = True
-    """
-    Whether the motions of the robot keep clear of the furniture.
-    """
-
     used_robot: type[AbstractRobot] = HSRB
     """
     The robot of the demonstration.
@@ -264,35 +275,15 @@ class GpsrDemonstration(RobotDemonstration):
     The name of the ROS node of this demonstration.
     """
 
+    collision_avoidance: bool = True
+    """
+    Whether the motions of the robot keep clear of the furniture.
+    """
+
     simulation_time_per_action: timedelta | None = timedelta(seconds=120)
     """
     Long enough for a drive from one end of the kitchen to the other, which is a single
     action.
-    """
-
-    friction_cone: mujoco.mjtCone = mujoco.mjtCone.mjCONE_ELLIPTIC
-    """
-    The shape of the friction cone, elliptic to hold objects between the fingers.
-    """
-
-    impedance_ratio: float = 10.0
-    """
-    How much harder sliding is than pressing in.
-    """
-
-    no_slip_iterations: int = 10
-    """
-    Passes spent removing the slip that soft contacts leave.
-    """
-
-    integrator: mujoco.mjtIntegrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
-    """
-    How MuJoCo integrates the physics.
-    """
-
-    constraint_jacobian: mujoco.mjtJacobian = mujoco.mjtJacobian.mjJAC_SPARSE
-    """
-    How MuJoCo stores the Jacobian of the contacts and other constraints.
     """
 
     # %% scene
@@ -313,10 +304,17 @@ class GpsrDemonstration(RobotDemonstration):
     @called_positionally
     def populate_scene(self, world: World) -> None:
         """
-        Spread the objects of each surface evenly along its longer side and add the
-        operator.
+        Differs from :meth:`RobotDemonstration.populate_scene` in placing
+        :attr:`objects` across their surfaces and adding the operator.
+        """
+        self.spawn_objects(world=world)
+        self.spawn_operator(world=world)
 
-        :param world: The world to add the objects and the operator to.
+    def spawn_objects(self, *, world: World) -> None:
+        """
+        Spread the objects of each surface evenly along its longer side.
+
+        :param world: The world to add the objects to.
         """
         for surface_name, specifications in self.objects.items():
             surface_box = (
@@ -325,22 +323,30 @@ class GpsrDemonstration(RobotDemonstration):
                 .bounding_box()
             )
             middle = surface_box.center
-            length_x, length_y = surface_box.scale.x, surface_box.scale.y
-            for number, specification in enumerate(specifications, start=1):
+            along_x = surface_box.scale.x > surface_box.scale.y
+            span = surface_box.scale.x if along_x else surface_box.scale.y
+            for index, specification in enumerate(specifications, start=1):
                 placed = specification.spawn(world)
-                ContactParameters.create_for_grasped_object().apply_to([placed.root])
                 object_box = placed.root.collision.as_bounding_box_collection_in_frame(
                     placed.root
                 ).bounding_box()
-                offset = number / (len(specifications) + 1) - 0.5
+                shift = (index / (len(specifications) + 1) - 0.5) * span
                 placed.root.parent_connection.origin = (
                     HomogeneousTransformationMatrix.from_xyz_rpy(
-                        x=middle.x + (offset * length_x if length_x > length_y else 0),
-                        y=middle.y + (offset * length_y if length_x <= length_y else 0),
+                        x=middle.x + (shift if along_x else 0.0),
+                        y=middle.y + (0.0 if along_x else shift),
                         z=surface_box.max_z - object_box.min_z,
                         reference_frame=world.root,
                     )
                 )
+
+    def spawn_operator(self, *, world: World) -> None:
+        """
+        Merge the operator model into ``world`` at :attr:`operator_pose` and annotate it
+        as :class:`~semantic_digital_twin.semantic_annotations.semantic_annotations.Human`.
+
+        :param world: The world to add the operator to.
+        """
         operator_world = URDFParser.from_file(
             str(SceneFile.HUMAN),
             path_resolver=SearchPathFileResolver(
@@ -359,81 +365,61 @@ class GpsrDemonstration(RobotDemonstration):
         with world.modify_world():
             world.add_semantic_annotation(Human(root=operator_root))
 
-    @called_positionally
-    def build_context_extensions(self, world: World) -> list[ContextExtension]:
-        [robot] = world.get_semantic_annotations_by_type(self.used_robot)
-        transformations = [
+    def plan_transformations(self) -> list[PlanTransformation]:
+        """
+        :return: Plan transformations applied to every step executed by this
+            demonstration.
+        """
+        return [
             GetReadyToDriveToPickUp(),
             LiftHandAboveSupportBeforePickUp(),
         ]
-        if self.simulated_perception is not None:
-            transformations.append(DetectWithRoboKudo())
-        return [
-            RobotAccess(robot=robot),
-            PlanRewriting(transformations=transformations),
-        ]
 
     @called_positionally
-    def build_simulation(self, world: World) -> MujocoSim:
-        """
-        Differs from :meth:`RobotDemonstration.build_simulation` in contacts that let
-        the fingers hold an object by friction, and in faster physics.
-        """
-        return MujocoSim(
-            world=world,
-            headless=self.headless,
-            cone=self.friction_cone,
-            impratio=self.impedance_ratio,
-            noslip_iterations=self.no_slip_iterations,
-            integrator=self.integrator,
-            jacobian=self.constraint_jacobian,
-        )
+    def build_context_extensions(self, world: World) -> list[ContextExtension]:
+        [robot] = world.get_semantic_annotations_by_type(self.used_robot)
+        return [
+            RobotAccess(robot=robot),
+            PlanRewriting(transformations=self.plan_transformations()),
+        ]
 
     def acquire_world(self) -> World:
         """
-        Differs from :meth:`RobotDemonstration.acquire_world` in letting the robot be
-        close to the floors it stands on and to the objects it grasps.
-
-        Physics never attaches those to the hand, so the robot would avoid what it
-        carries.
+        Differs from :meth:`RobotDemonstration.acquire_world` in ignoring collisions
+        between the robot and floors or graspable objects.
         """
         world = super().acquire_world()
         [robot] = world.get_semantic_annotations_by_type(self.used_robot)
+        ignored_bodies = [
+            annotation.root
+            for annotation_type in (Floor, IsGraspable)
+            for annotation in world.get_semantic_annotations_by_type(annotation_type)
+        ]
         with world.modify_world():
             world.collision_manager.add_ignore_collision_rule(
                 AllowCollisionBetweenGroups(
                     body_group_a=robot.bodies_with_collision,
-                    body_group_b=[
-                        annotation.root
-                        for annotation_type in (Floor, IsGraspable)
-                        for annotation in world.get_semantic_annotations_by_type(
-                            annotation_type
-                        )
-                    ],
+                    body_group_b=ignored_bodies,
                 )
             )
         return world
 
-    # %% instructions
-
     @called_positionally
     def build_statechart(self, context: StatechartContext) -> Statechart:
-        """
-        :return: An empty statechart, since each step of a plan gets a statechart of its
-            own in :meth:`perform_step`.
-        """
         return Statechart(context=context)
+
+    # %% instructions
 
     @called_positionally
     def perform_plan(self, world: World) -> None:
         """
-        Drive to the operator and carry out what they ask for, by voice one instruction
-        after the other until the demonstration is interrupted.
+        Differs from :meth:`RobotDemonstration.perform_plan` in driving to the operator
+        and carrying out written or spoken instructions step by step.
         """
         self.drive_to_operator(world=world)
         if self.recognizer is None:
             self.perform_instructions(
-                instructions=self.written_instructions, world=world
+                instructions=self.written_instructions or (), world=world
             )
             return
         self.ask_for_instruction(world=world)
@@ -446,7 +432,9 @@ class GpsrDemonstration(RobotDemonstration):
 
     def drive_to_operator(self, *, world: World) -> None:
         """
-        Drive to the front of the operator, from wherever the robot is.
+        Drive to the front of the operator from wherever the robot currently stands.
+
+        :param world: The world to drive in.
         """
         self.perform_step(
             step=NavigateToPersonStep(person=PersonName.OPERATOR),
@@ -454,8 +442,22 @@ class GpsrDemonstration(RobotDemonstration):
             world=world,
         )
 
+    def ask_for_instruction(self, *, world: World) -> None:
+        """
+        Update recognizer hotwords for the current world and ask :attr:`question`.
+
+        :param world: The world to read hotwords from and speak in.
+        """
+        mapper = self.create_mapper(world=world)
+        self.recognizer.transcriber.hotwords = mapper.named_world.vocabulary
+        self.perform_step(step=SayStep(text=self.question), mapper=mapper, world=world)
+        logger.info("Listening")
+
     def create_mapper(self, *, world: World) -> StepMapper:
-        """:return: The mapper of steps to actions for the world as it is now."""
+        """
+        :param world: The world to map steps against.
+        :return: A step mapper bound to the current state of ``world``.
+        """
         [robot] = world.get_semantic_annotations_by_type(self.used_robot)
         [operator] = world.get_semantic_annotations_by_type(Human)
         named_world = NamedWorld.from_world(
@@ -469,20 +471,11 @@ class GpsrDemonstration(RobotDemonstration):
             speaker=self.speaker,
         )
 
-    def ask_for_instruction(self, *, world: World) -> None:
-        """
-        Ask the operator what to do and expect the names of what is in the world now.
-        """
-        mapper = self.create_mapper(world=world)
-        self.recognizer.transcriber.hotwords = mapper.named_world.vocabulary
-        self.perform_step(step=SayStep(text=self.question), mapper=mapper, world=world)
-        logger.info("Listening")
-
     def perform_instructions(
         self, *, instructions: Iterable[str], world: World
     ) -> None:
         """
-        Carry out the instructions together, in as few room visits as possible.
+        Carry out all instructions in as few room visits as possible.
 
         :param instructions: What the operator asks for.
         :param world: The world to act in.
@@ -501,37 +494,28 @@ class GpsrDemonstration(RobotDemonstration):
 
     def plan_commands(self, *, instruction: str, world: World) -> list[Command]:
         """
-        Have the plan model plan the instruction in the world as it is now, and tell the
-        operator if the robot cannot carry out a command.
+        Plan ``instruction`` in the current world and refuse any unsupported command.
 
-        :return: The commands the robot can carry out, split into stays in rooms.
+        :param instruction: The spoken or written operator instruction.
+        :param world: The world to plan against.
+        :return: Executable commands split into room stays.
         """
         logger.info("Instruction: %s", instruction)
         mapper = self.create_mapper(world=world)
-        conversation = self.plan_model.plan_instruction(
-            instruction=instruction, snapshot=mapper.named_world.snapshot
+        plan = self.build_instruction_plan(
+            instruction=instruction, mapper=mapper, world=world
         )
-        if isinstance(conversation, PlanLanguageError):
-            logger.warning("The plan model wrote no plan: %s", conversation)
-            self.refuse(reason=SayToken.CANNOT_DO, mapper=mapper, world=world)
+        if plan is None:
             return []
-        # The plan model repeats a step many times when it does not understand.
-        plan = InstructionPlan(
-            commands=tuple(
-                CommandPlan(steps=tuple(step for step, _ in groupby(command.steps)))
-                for command in conversation.plan_turn.plan.commands
-            )
-        )
-        logger.info("Plan:\n%s", plan.to_python_text())
         commands = []
         for command in plan.commands:
-            unsupported_steps = [
+            unsupported = [
                 step for step in command.steps if not mapper.is_supported(step=step)
             ]
-            if unsupported_steps:
+            if unsupported:
                 logger.warning(
                     "No action for: %s",
-                    ", ".join(step.render_call() for step in unsupported_steps),
+                    ", ".join(step.render_call() for step in unsupported),
                 )
                 self.refuse(reason=SayToken.CANNOT_DO, mapper=mapper, world=world)
                 continue
@@ -544,20 +528,46 @@ class GpsrDemonstration(RobotDemonstration):
             )
         return commands
 
+    def build_instruction_plan(
+        self, *, instruction: str, mapper: StepMapper, world: World
+    ) -> InstructionPlan | None:
+        """
+        Query :attr:`plan_model`, collapsing consecutive duplicate steps.
+
+        :param instruction: The operator instruction to plan.
+        :param mapper: The mapper providing the world snapshot and refusal speech.
+        :param world: The world to speak any refusal in.
+        :return: The deduplicated plan, or ``None`` if planning failed.
+        """
+        conversation = self.plan_model.plan_instruction(
+            instruction=instruction, snapshot=mapper.named_world.snapshot
+        )
+        if isinstance(conversation, PlanLanguageError):
+            logger.warning("The plan model wrote no plan: %s", conversation)
+            self.refuse(reason=SayToken.CANNOT_DO, mapper=mapper, world=world)
+            return None
+        # The plan model repeats a step many times when it does not understand.
+        plan = InstructionPlan(
+            commands=tuple(
+                CommandPlan(steps=tuple(step for step, _ in groupby(command.steps)))
+                for command in conversation.plan_turn.plan.commands
+            )
+        )
+        logger.info("Plan:\n%s", plan.to_python_text())
+        return plan
+
     def perform_stay(self, *, stay: StayInRoom, world: World) -> None:
         """
-        Carry out the steps of the stay.
+        Carry out the steps of ``stay``, stopping and refusing on the first failure.
 
-        If a step cannot be carried out the robot tells the operator and leaves out the
-        rest of the command.
+        :param stay: The consecutive steps to run in one room.
+        :param world: The world to act in.
         """
         mapper = stay.mapper
         for step in stay.plan_steps:
             if mapper.gave_up:
                 return
-            mapper.named_world = NamedWorld.from_world(
-                world=world, world_identifier=self.ros_node_name
-            )
+            mapper.refresh(world=world, world_identifier=self.ros_node_name)
             refusal = mapper.find_refusal(step=step)
             if refusal is None and not self.perform_step(
                 step=step, mapper=mapper, world=world
@@ -570,107 +580,114 @@ class GpsrDemonstration(RobotDemonstration):
 
     def refuse(self, *, reason: SayToken, mapper: StepMapper, world: World) -> None:
         """
-        Tell the operator what the robot cannot do, where it is.
+        Tell the operator why the robot cannot carry out a command.
+
+        :param reason: The refusal token to speak.
+        :param mapper: The mapper producing the talk actions.
+        :param world: The world to speak in.
         """
         self.perform_step(step=SayStep(text=reason), mapper=mapper, world=world)
 
     def perform_step(self, *, step: PlanStep, mapper: StepMapper, world: World) -> bool:
         """
-        Carry out one step in a statechart of its own, made for the world as it is now.
+        Carry out one step in a statechart created for the current world state.
 
+        :param step: The plan step to execute.
+        :param mapper: The mapper turning ``step`` into actions.
+        :param world: The world to execute in.
         :return: Whether the step succeeded.
         """
         logger.info("Step: %s", step.render_call())
-        executor = self.create_executor(world)
-        statechart = Statechart(context=executor.context)
-        statechart.add_node(
-            node=Sequence(
-                nodes=mapper.create_actions(step=step, context=executor.context)
+        with closing(self.create_executor(world)) as executor:
+            statechart = Statechart(context=executor.context)
+            statechart.add_node(
+                node=Sequence(
+                    nodes=mapper.create_actions(step=step, context=executor.context)
+                )
             )
-        )
-        executor.compile(statechart=statechart)
-        outcome = executor.attempt()
-        executor.close()
+            executor.compile(statechart=statechart)
+            outcome = executor.attempt()
         if not outcome.succeeded:
             logger.warning("The step failed: %s", outcome.failure)
         return outcome.succeeded
 
 
 # %% running it
+
+
+def resolve_plan_model(*, plan_model: InstructionPlanner | None) -> InstructionPlanner:
+    """
+    :param plan_model: Planner provided by the caller, or ``None`` to download the
+        default model from :class:`PlanModelSource`.
+    :return: The planner to use for the run.
+    """
+    if plan_model is not None:
+        return plan_model
+    return PlanModel(
+        model_path=Path(
+            hf_hub_download(
+                repo_id=PlanModelSource.REPOSITORY,
+                filename=PlanModelSource.FILENAME,
+            )
+        )
+    )
+
+
+def create_speech_recognizer(
+    *, instructions: Iterable[str] | None, speech_threshold: float
+) -> SpeechRecognizer | None:
+    """
+    :param instructions: Written instructions, or ``None`` to listen via microphone.
+    :param speech_threshold: Voice activity threshold for the detector.
+    :return: A configured :class:`SpeechRecognizer` when listening, otherwise ``None``.
+    """
+    if instructions is not None:
+        return None
+    return SpeechRecognizer(detector=SpeechDetector(speech_threshold=speech_threshold))
+
+
+def parse_instructions(*, description: str | None) -> list[str] | None:
+    """
+    Parse optional written instructions from the command line.
+
+    :param description: Help text shown by the argument parser.
+    :return: The instructions passed on the command line, or ``None`` if none were
+        given.
+    """
+    parser = ArgumentParser(description=description)
+    parser.add_argument(
+        CommandLineOption.INSTRUCTIONS,
+        nargs="*",
+        help="what the operator asks for; none to say it into the microphone",
+    )
+    return parser.parse_args().instructions or None
+
+
 def main(
     instructions: Iterable[str] | None = None,
     plan_model: InstructionPlanner | None = None,
-    headless: bool = True,
-    simulates_physics: bool = False,
     speaks: bool = True,
+    speech_threshold: float = 0.7,
 ) -> World:
     """
-    Run the demonstration.
+    Run the kinematic demonstration.
 
-    :param instructions: What the operator asks for, None to hear it from the
-        microphone.
-    :param plan_model: Writes the plans, None to download the plan model.
-    :param headless: Whether MuJoCo and RoboKudo run without windows of their own.
-    :param simulates_physics: Whether MuJoCo simulates the motions, with doors and
-        drawers that do not move, and RoboKudo sees, rather than the world following
-        every command and the robot knowing the world.
-    :param speaks: Whether the robot is heard on this computer.
-    :return: The world the instructions were carried out in.
+    :param instructions: Written instructions, or ``None`` to listen via microphone.
+    :param plan_model: Planner to use, or ``None`` to download the default model.
+    :param speaks: Whether the robot speaks out loud on this computer.
+    :param speech_threshold: Voice activity threshold for the microphone detector.
+    :return: The world after carrying out the instructions.
     """
     logging.getLogger().setLevel(logging.INFO)
-    if plan_model is None:
-        plan_model = PlanModel(
-            model_path=Path(
-                hf_hub_download(
-                    repo_id="wijan/better-plan-v2", filename="plan_model_q4_k_m.gguf"
-                )
-            )
-        )
     return GpsrDemonstration(
-        plan_model=plan_model,
+        plan_model=resolve_plan_model(plan_model=plan_model),
         written_instructions=instructions,
-        recognizer=(
-            SpeechRecognizer(detector=SpeechDetector(speech_threshold=0.7))
-            if instructions is None
-            else None
+        recognizer=create_speech_recognizer(
+            instructions=instructions, speech_threshold=speech_threshold
         ),
         speaker=Speaker() if speaks else None,
-        headless=headless,
-        scene_joints_movable=not simulates_physics,
-        executor_type=(
-            ForwardDrivingPlanExecutor
-            if simulates_physics
-            else KinematicallySimulatedPlanExecutor
-        ),
-        simulated_perception=(
-            RoboKudoSimulatedPerception(
-                camera_type=HSRBHeadRGBDCamera,
-                analysis_engine=AnalysisEngineProcess(
-                    analysis_engine=AnalysisEngineModule.OBJECT_DETECTION,
-                    shows_views=not headless,
-                    startup_timeout=timedelta(minutes=10),
-                ),
-            )
-            if simulates_physics
-            else None
-        ),
     ).run()
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "instructions",
-        nargs="*",
-        help="what the operator asks for; none to say it into the microphone",
-    )
-    parser.add_argument(
-        "--physics",
-        action="store_true",
-        help="simulate the motions with MuJoCo and see with RoboKudo",
-    )
-    arguments = parser.parse_args()
-    main(
-        instructions=arguments.instructions or None,
-        simulates_physics=arguments.physics,
-    )
+    main(instructions=parse_instructions(description=__doc__))

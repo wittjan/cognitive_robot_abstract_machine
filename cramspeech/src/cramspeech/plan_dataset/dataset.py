@@ -269,10 +269,11 @@ class EpisodeGenerator:
 
     strategy_shares: dict[QueryStrategy, float] = field(
         default_factory=lambda: {
-            QueryStrategy.ONE_BY_ONE: 0.5,
+            QueryStrategy.ONE_BY_ONE: 0.4,
             QueryStrategy.BATCHED: 0.2,
             QueryStrategy.SPECIFIC: 0.2,
             QueryStrategy.RECOVERING: 0.1,
+            QueryStrategy.REPAIRING: 0.1,
         }
     )
     """

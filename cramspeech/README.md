@@ -291,11 +291,14 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
   says which furniture is worth a look. It also asks which of several objects *the* object is, and
   where to put something away. If the operator does not know either, it says that it did not find
   the object.
+- `PlanChecker` checks a plan on the map before it runs: `possible`, `not_possible` with the step
+  and the reason, or `unknown` if the plan looks for something the map lacks.
 - A plan goes to the operator before it hands over or says anything to them, since nothing tells
   the model where they are.
-- Each episode has one of four query strategies: one query per turn, all lookups the instruction
-  allows in one turn, queries for a place in the room the instruction names, or a first query
-  that finds nothing. The model sees that mistake but does not learn to write it.
+- Each episode has one of five query strategies: one query per turn, all lookups the instruction
+  allows in one turn, queries for a place in the room the instruction names, a first query
+  that finds nothing, or a first plan without one step, which the check refuses. The model sees
+  such a mistake but does not learn to write it.
 - No house and no instruction is in two splits. The same seed writes the same bytes, whatever
   `--workers` is: the splits are drawn in shards of 100 episodes, which the workers share.
 - `--preview 5` logs five training conversations and writes nothing.
@@ -304,8 +307,8 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
 ## Evaluation
 
 `InteractiveEpisodeEvaluator` lets a planner plan the episodes of a split with the world query
-tool, runs each plan on the truth of its world and lets the planner go on after a plan that failed
-or asked something. `GeneralQuestionSuite` asks 30 questions
+tool, checks and runs each plan on the truth of its world and lets the planner go on after a plan
+that was refused, failed or asked something. `GeneralQuestionSuite` asks 30 questions
 without the planning header, to show whether training made the model forget what it knew:
 
 ```python

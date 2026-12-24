@@ -14,7 +14,7 @@ from enum import StrEnum
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
 from krrood.utils import recursive_subclasses
-from typing_extensions import Any, Self
+from typing_extensions import Any, Iterator, Self
 
 from cramspeech.planning_core.exceptions import (
     MalformedPlanStatement,
@@ -898,6 +898,23 @@ class InstructionPlan:
         Every step of every command, in order.
         """
         return tuple(step for command in self.commands for step in command.steps)
+
+    def leave_out_each_step(self) -> Iterator[InstructionPlan]:
+        """
+        :return: For each step of a command with several, the plan without that step.
+        """
+        for command_index, command in enumerate(self.commands):
+            if len(command.steps) == 1:
+                continue
+            for step_index in range(len(command.steps)):
+                commands = list(self.commands)
+                commands[command_index] = CommandPlan(
+                    steps=(
+                        *command.steps[:step_index],
+                        *command.steps[step_index + 1 :],
+                    )
+                )
+                yield InstructionPlan(commands=tuple(commands))
 
     def to_python_text(self) -> str:
         """

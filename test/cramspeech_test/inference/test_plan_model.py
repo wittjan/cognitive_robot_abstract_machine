@@ -5,6 +5,7 @@ What the plan model makes of the turns its language model writes for an instruct
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from cramspeech.planning_core.conversation import (
     ChatRole,
     MultiTurnChatFormatter,
     PlanningConversation,
+    PlanExchange,
     PlanTurn,
     QueryExchange,
     QueryTurn,
@@ -27,6 +29,11 @@ from cramspeech.planning_core.exceptions import (
 )
 from cramspeech.planning_core.plan_language import (
     InstructionPlan,
+)
+from cramspeech.planning_core.plan_response import (
+    PlanReason,
+    PlanResponse,
+    PlanResult,
 )
 from cramspeech.planning_core.world import (
     ObjectNode,
@@ -132,6 +139,50 @@ def test_bad_query_gets_the_error_answer_and_the_model_plans_on(
         QueryExchange(turn=bad_turn, responses=(WorldQueryEngine.error_text,)),
     )
     assert conversation.plan_turn == plan_turn
+
+
+def test_model_goes_on_after_a_plan_that_failed(kitchen: WorldGraph) -> None:
+    """
+    The model reads its plan and why it failed, and its next plan ends the conversation.
+
+    It may name the table without a further query, since an earlier answer showed it.
+    """
+    query_turn = QueryTurn(queries=(EqlQuery.from_object_word(word="apple"),))
+    first_turn, next_turn = (
+        PlanTurn(plan=InstructionPlan.from_python_text(text=text))
+        for text in (
+            'pick_up(object="apple")',
+            'navigate(location="table_1")\nfind(object="apple")',
+        )
+    )
+    language_model = LanguageModelWritingTurns(
+        turns=[turn.render_text() for turn in (query_turn, first_turn, next_turn)]
+    )
+    plan_model = PlanModel(model_path=Path("plan_model.gguf"))
+    plan_model.language_model = language_model
+    snapshot = WorldSnapshot(world_graph=kitchen, robot_location="kitchen_1")
+    first = plan_model.plan_instruction(
+        instruction="Find the apple.", snapshot=snapshot
+    )
+    response = PlanResponse(
+        result=PlanResult.FAILED,
+        step=1,
+        reasons=(PlanReason(code="object_not_discovered", about="apple"),),
+    )
+
+    continued = plan_model.continue_conversation(
+        conversation=first, response=response, snapshot=snapshot
+    )
+
+    assert continued == replace(
+        first,
+        exchanges=(
+            *first.exchanges,
+            PlanExchange(turn=first_turn, response=response),
+        ),
+        plan_turn=next_turn,
+    )
+    assert response.to_text() in language_model.prompts[-1]
 
 
 def test_grammar_compiles_and_the_planning_prompt_matches_the_tool() -> None:

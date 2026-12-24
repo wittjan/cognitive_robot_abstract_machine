@@ -13,6 +13,8 @@ from krrood.entity_query_language.verbalization.morphology import ensure_plural
 from typing_extensions import Sequence
 
 from cramspeech.plan_dataset.command_binder import DrawnInstruction
+from cramspeech.plan_dataset.plan_check import PlanChecker
+from cramspeech.plan_dataset.simulation import SymbolicState
 from cramspeech.planning_core.conversation import (
     Exchange,
     PlanExchange,
@@ -27,6 +29,7 @@ from cramspeech.planning_core.plan_language import (
     PlanKeyword,
     PlanStep,
 )
+from cramspeech.planning_core.plan_response import PlanResult
 from cramspeech.planning_core.world import PlaceCapability, PlaceNode, WorldGraph
 
 
@@ -54,6 +57,12 @@ class QueryStrategy(StrEnum):
     RECOVERING = "recovering"
     """
     One query per turn, where one lookup first asks a wrong query that finds nothing.
+    """
+
+    REPAIRING = "repairing"
+    """
+    One query per turn, and before the first plan the same plan without one step, which
+    the check refuses.
     """
 
 
@@ -264,6 +273,13 @@ class OracleTrajectoryBuilder:
             read_texts=[state.robot_location],
             random_number_generator=random_number_generator,
         )
+        if self.strategy is QueryStrategy.REPAIRING:
+            exchanges += self.write_refused_plans(
+                plan=plan,
+                state=state,
+                allowed_identifiers=drawn_instruction.allowed_identifiers,
+                random_number_generator=random_number_generator,
+            )
         for follow_up in drawn_instruction.follow_ups:
             exchanges.append(
                 PlanExchange(turn=PlanTurn(plan=plan), response=follow_up.response)
@@ -358,6 +374,39 @@ class OracleTrajectoryBuilder:
                 random_number_generator=random_number_generator,
             )
         return exchanges
+
+    def write_refused_plans(
+        self,
+        *,
+        plan: InstructionPlan,
+        state: SymbolicState,
+        allowed_identifiers: frozenset[str],
+        random_number_generator: Random,
+    ) -> list[PlanExchange]:
+        """
+        :param plan: A plan that works.
+        :param state: The moment before it.
+        :param allowed_identifiers: The identifiers the plan may name.
+        :param random_number_generator: Chooses the missing step.
+        :return: The plan without one step and the answer of the check that refuses it,
+            or nothing if the check refuses the plan without no step.
+        """
+        exchanges = []
+        for shortened_plan in plan.leave_out_each_step():
+            response = PlanChecker(
+                world_graph=self.world_graph,
+                state=state,
+                allowed_identifiers=allowed_identifiers,
+            ).check_plan(plan=shortened_plan)
+            if response.result is PlanResult.NOT_POSSIBLE:
+                exchanges.append(
+                    PlanExchange(
+                        turn=PlanTurn(plan=shortened_plan),
+                        response=response,
+                        is_mistake=True,
+                    )
+                )
+        return [random_number_generator.choice(exchanges)] if exchanges else []
 
     # %% what to find out
     def look_up_mentions(self, *, drawn_instruction: DrawnInstruction) -> list[Lookup]:

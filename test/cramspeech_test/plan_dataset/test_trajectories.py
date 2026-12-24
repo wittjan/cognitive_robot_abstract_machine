@@ -25,6 +25,7 @@ from cramspeech.planning_core.conversation import (
     QueryExchange,
 )
 from cramspeech.planning_core.eql import AnswerKey, EqlQuery
+from cramspeech.planning_core.plan_response import PlanResult
 from cramspeech.planning_core.world import (
     HouseholdItemNode,
     PlaceCapability,
@@ -93,6 +94,18 @@ APPLE_AND_DESK = {
     'navigate(location="desk_1")',
     "mentions": CommandVocabulary(
         location_identifiers=frozenset({"side_table_1", "desk_1"}),
+        object_names=frozenset({"apple"}),
+    ),
+}
+
+
+APPLE_FOR_OPERATOR = {
+    "sentence": "Bring me the apple from the side table.",
+    "plan_text": 'navigate(location="side_table_1")\nfind(object="apple")\n'
+    'pick_up(object="apple")\nnavigate(person="operator")\n'
+    'give(object="apple", person="operator")',
+    "mentions": CommandVocabulary(
+        location_identifiers=frozenset({"side_table_1"}),
         object_names=frozenset({"apple"}),
     ),
 }
@@ -473,6 +486,29 @@ def test_every_query_word_of_every_drawn_episode_was_read_before(
 
 
 # %% several plans
+def test_refused_plan_comes_before_the_right_one_and_is_not_learned(
+    command_world: WorldGraph,
+) -> None:
+    """
+    The repairing strategy writes the plan without one step, which the check refuses,
+    then the plan itself.
+
+    The rest of the conversation stays the same.
+    """
+    plain, repairing = (
+        converse(world_graph=command_world, strategy=strategy, **APPLE_FOR_OPERATOR)
+        for strategy in (QueryStrategy.ONE_BY_ONE, QueryStrategy.REPAIRING)
+    )
+
+    *queries, refused = repairing.exchanges
+    assert repairing == replace(plain, exchanges=(*plain.exchanges, refused))
+    assert isinstance(refused, PlanExchange)
+    assert refused.is_mistake
+    assert refused.response.result is PlanResult.NOT_POSSIBLE
+    assert refused.turn.plan in plain.plan_turn.plan.leave_out_each_step()
+    assert repairing.run_plans == plain.run_plans
+
+
 def test_each_later_plan_follows_the_answer_to_the_one_before(
     catalog: CommandCatalog, command_world: WorldGraph
 ) -> None:

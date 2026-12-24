@@ -222,8 +222,13 @@ print(conversation.plan_turn.plan.to_python_text())
 
 - `WorldGraphReader` needs the extra `world`. The world has to hold exactly one robot. Furniture
   counts as open once one of its doors or drawers is almost fully open
-  (`minimum_opening_ratio`), and the model only reads `[open]` or `[closed]`.
-- An answer about objects ends with what the robot holds, such as `holding: cup_1`.
+  (`minimum_opening_ratio`), and the model only reads `"open": true` or
+  `"open": false`.
+- An answer is a JSON object in one line, such as
+  `{"rooms": [{"name": "kitchen_1", "places": [{"name": "fridge_1", "open": false}]}]}`. `rooms` is
+  empty if nothing matches, `more_matches` counts what is left out, and an answer about objects
+  names what the robot holds in `holding`. A model trained on the earlier text answers has to be
+  trained again.
 - Each turn is held by a grammar to calls of the world query tool or a plan in the plan
   language. A plan names only the robot location and the rooms, places and objects an answer
   showed, and may name any object by its word.

@@ -6,6 +6,7 @@ views of the world it ranges over, and the answer text.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -257,6 +258,52 @@ class ItemView:
 
 
 # %% answers
+class AnswerKey(StrEnum):
+    """
+    The keys of the JSON object that answers a query.
+    """
+
+    ROOMS = "rooms"
+    """
+    The rooms that hold the matches, empty if nothing matches.
+    """
+
+    PLACES = "places"
+    """
+    The places to name in a room.
+    """
+
+    ITEMS = "items"
+    """
+    The identifiers of the items at a place.
+    """
+
+    NAME = "name"
+    """
+    The identifier of a room or place.
+    """
+
+    OPEN = "open"
+    """
+    Whether a place that opens stands open.
+    """
+
+    HOLDING = "holding"
+    """
+    The identifiers of what the robot holds.
+    """
+
+    MORE_MATCHES = "more_matches"
+    """
+    How many matches the answer leaves out.
+    """
+
+    ERROR = "error"
+    """
+    What is wrong with a query that is not well formed.
+    """
+
+
 @dataclass(frozen=True, kw_only=True)
 class WorldQueryResult:
     """
@@ -265,7 +312,8 @@ class WorldQueryResult:
 
     text: str
     """
-    The answer as the model reads it.
+    The answer as the model reads it: a JSON object in one line, with the keys of
+    :class:`AnswerKey`. A key without a value is left out, except for the rooms.
     """
 
     location_identifiers: frozenset[str] = frozenset()
@@ -329,7 +377,7 @@ class WorldQueryEngine:
         The answer to a query that is not well formed.
         """
         example = EqlQuery.from_object_word(word="apple").eql
-        return f"EQL error: write one query such as {example}"
+        return json.dumps({AnswerKey.ERROR: f"write one query such as {example}"})
 
     @cached_property
     def place_views(self) -> tuple[PlaceView, ...]:
@@ -367,7 +415,7 @@ class WorldQueryEngine:
     def answer_query(self, *, query: EqlQuery) -> WorldQueryResult:
         """
         :param query: A query of the model.
-        :return: The first matches, for a query for items followed by what the robot
+        :return: The first matches, for a query for items together with what the robot
             holds, or the error text for a query that is not well formed. Nothing is
             recorded as revealed.
         """
@@ -376,21 +424,23 @@ class WorldQueryEngine:
         matches = self.compile_query(query=query).tolist()
         shown = matches[: self.maximum_returned_matches]
         rooms = self.group_by_room(matches=shown)
-        lines = [
-            self.describe_room(room=room, places=places)
-            for room, places in rooms.items()
-        ] or ["No matches."]
+        answer: dict[AnswerKey, Any] = {
+            AnswerKey.ROOMS: [
+                self.describe_room(room=room, places=places)
+                for room, places in rooms.items()
+            ]
+        }
         if len(matches) > len(shown):
-            lines.append(f"More matches: {len(matches) - len(shown)}")
+            answer[AnswerKey.MORE_MATCHES] = len(matches) - len(shown)
         held_identifiers = (
             [item.identifier for item in self.world_graph.held_objects]
             if query.variable is QueryVariable.ITEM
             else []
         )
         if held_identifiers:
-            lines.append(f"holding: {', '.join(held_identifiers)}")
+            answer[AnswerKey.HOLDING] = held_identifiers
         return WorldQueryResult(
-            text="\n".join(lines),
+            text=json.dumps(answer),
             location_identifiers=frozenset(
                 rooms.keys()
                 | {place.identifier for places in rooms.values() for place in places}
@@ -443,32 +493,37 @@ class WorldQueryEngine:
                     )
         return rooms
 
-    def describe_room(self, *, room: str, places: dict[PlaceView, list[str]]) -> str:
+    def describe_room(
+        self, *, room: str, places: dict[PlaceView, list[str]]
+    ) -> dict[AnswerKey, Any]:
         """
         :param room: The identifier of the room to name.
         :param places: The places to name in it, with the items to name at them.
         :return: The room and its places, or the room alone if it has none.
         """
-        if not places:
-            return room
-        return f"{room}: " + ", ".join(
-            self.describe_place(place=place, item_identifiers=items)
-            for place, items in places.items()
-        )
+        description: dict[AnswerKey, Any] = {AnswerKey.NAME: room}
+        if places:
+            description[AnswerKey.PLACES] = [
+                self.describe_place(place=place, item_identifiers=items)
+                for place, items in places.items()
+            ]
+        return description
 
     @staticmethod
-    def describe_place(*, place: PlaceView, item_identifiers: list[str]) -> str:
+    def describe_place(
+        *, place: PlaceView, item_identifiers: list[str]
+    ) -> dict[AnswerKey, Any]:
         """
         :param place: The place to name.
         :param item_identifiers: The items to name at it.
         :return: Its identifier, whether it is open if it opens, and the items.
         """
-        text = place.identifier
+        description: dict[AnswerKey, Any] = {AnswerKey.NAME: place.identifier}
         if PlaceCapability.OPENABLE in place.capabilities:
-            text += " [open]" if place.is_open else " [closed]"
+            description[AnswerKey.OPEN] = place.is_open
         if item_identifiers:
-            text += f" ({', '.join(item_identifiers)})"
-        return text
+            description[AnswerKey.ITEMS] = item_identifiers
+        return description
 
     def compile_query(self, *, query: EqlQuery) -> Entity:
         """

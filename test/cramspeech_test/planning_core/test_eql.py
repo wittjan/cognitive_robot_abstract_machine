@@ -4,93 +4,289 @@ Asking a world graph what is where with queries of the entity query language.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 
 import pytest
-from cramspeech.planning_core.eql import EqlQuery, WorldQueryEngine
+from cramspeech.planning_core.eql import AnswerKey, EqlQuery, WorldQueryEngine
 from cramspeech.planning_core.world import HouseholdItemNode, WorldGraph
+from typing_extensions import Any
+
+
+# %% expected answers
+def describe_room(
+    *, name: str, places: list[dict[AnswerKey, Any]]
+) -> dict[AnswerKey, Any]:
+    """
+    :param name: The identifier of a room.
+    :param places: The places the answer names in it.
+    :return: The room as an answer describes it.
+    """
+    return {AnswerKey.NAME: name, AnswerKey.PLACES: places}
+
+
+def describe_place(
+    *, name: str, is_open: bool | None = None, items: list[str] | None = None
+) -> dict[AnswerKey, Any]:
+    """
+    :param name: The identifier of a place.
+    :param is_open: Whether it stands open, or none for a place that does not open.
+    :param items: The items the answer names at it, or none if it names none.
+    :return: The place as an answer describes it.
+    """
+    description: dict[AnswerKey, Any] = {AnswerKey.NAME: name}
+    if is_open is not None:
+        description[AnswerKey.OPEN] = is_open
+    if items is not None:
+        description[AnswerKey.ITEMS] = items
+    return description
 
 
 # %% answers
 @pytest.mark.parametrize(
-    ("eql", "expected_text"),
+    ("eql", "expected_answer"),
     [
         (
             "an(entity(room))",
-            "kitchen_1: side_table_1, fridge_1 [closed]\nbedroom_1: desk_1",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(name="side_table_1"),
+                            describe_place(name="fridge_1", is_open=False),
+                        ],
+                    ),
+                    describe_room(
+                        name="bedroom_1", places=[describe_place(name="desk_1")]
+                    ),
+                ]
+            },
         ),
         (
             "an(entity(room).where(contains(room.names, 'Kitchen')))",
-            "kitchen_1: side_table_1, fridge_1 [closed]",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(name="side_table_1"),
+                            describe_place(name="fridge_1", is_open=False),
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.names, 'fridge_1')))",
-            "kitchen_1: fridge_1 [closed] (bowl_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="fridge_1", is_open=False, items=["bowl_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.names, 'side table')))",
-            "kitchen_1: side_table_1 (apple_1, knife_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="side_table_1", items=["apple_1", "knife_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.names, 'table')))",
-            "kitchen_1: side_table_1 (apple_1, knife_1)\nbedroom_1: desk_1 (orange_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="side_table_1", items=["apple_1", "knife_1"]
+                            )
+                        ],
+                    ),
+                    describe_room(
+                        name="bedroom_1",
+                        places=[describe_place(name="desk_1", items=["orange_1"])],
+                    ),
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.names, 'table'), "
             "contains(place.room.names, 'bedroom')))",
-            "bedroom_1: desk_1 (orange_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="bedroom_1",
+                        places=[describe_place(name="desk_1", items=["orange_1"])],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.capabilities, 'openable')))",
-            "kitchen_1: fridge_1 [closed] (bowl_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="fridge_1", is_open=False, items=["bowl_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.names, 'fridge'), "
             "place.is_open == False))",
-            "kitchen_1: fridge_1 [closed] (bowl_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="fridge_1", is_open=False, items=["bowl_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.names, 'fridge'), "
             "place.is_open != False))",
-            "No matches.",
+            {AnswerKey.ROOMS: []},
         ),
         (
             "an(entity(place).where(or_(contains(place.names, 'desk'), "
             "contains(place.names, 'fridge'))))",
-            "bedroom_1: desk_1 (orange_1)\nkitchen_1: fridge_1 [closed] (bowl_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="bedroom_1",
+                        places=[describe_place(name="desk_1", items=["orange_1"])],
+                    ),
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="fridge_1", is_open=False, items=["bowl_1"]
+                            )
+                        ],
+                    ),
+                ]
+            },
         ),
         (
             "an(entity(place).where(contains(place.room.names, 'kitchen'), "
             "not_(contains(place.names, 'table'))))",
-            "kitchen_1: fridge_1 [closed] (bowl_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="fridge_1", is_open=False, items=["bowl_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(place).where(and_(contains(place.names, 'table'), "
             "contains(place.room.names, 'kitchen'))))",
-            "kitchen_1: side_table_1 (apple_1, knife_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="side_table_1", items=["apple_1", "knife_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(item).where(contains(item.names, 'apple')))",
-            "kitchen_1: side_table_1 (apple_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[describe_place(name="side_table_1", items=["apple_1"])],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(item).where(contains(item.names, 'fruit')))",
-            "kitchen_1: side_table_1 (apple_1)\nbedroom_1: desk_1 (orange_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[describe_place(name="side_table_1", items=["apple_1"])],
+                    ),
+                    describe_room(
+                        name="bedroom_1",
+                        places=[describe_place(name="desk_1", items=["orange_1"])],
+                    ),
+                ]
+            },
         ),
         (
             "an(entity(item).where(contains(item.names, 'fruit'), "
             "contains(item.room.names, 'kitchen')))",
-            "kitchen_1: side_table_1 (apple_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[describe_place(name="side_table_1", items=["apple_1"])],
+                    )
+                ]
+            },
         ),
         (
             "an(entity(item).where(contains(item.place.capabilities, 'openable')))",
-            "kitchen_1: fridge_1 [closed] (bowl_1)",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[
+                            describe_place(
+                                name="fridge_1", is_open=False, items=["bowl_1"]
+                            )
+                        ],
+                    )
+                ]
+            },
         ),
-        ("an(entity(item).where(contains(item.names, 'tomato')))", "No matches."),
+        (
+            "an(entity(item).where(contains(item.names, 'tomato')))",
+            {AnswerKey.ROOMS: []},
+        ),
     ],
 )
 def test_query_answers_with_the_matching_rooms_places_and_items(
-    world_graph: WorldGraph, eql: str, expected_text: str
+    world_graph: WorldGraph, eql: str, expected_answer: dict[AnswerKey, Any]
 ) -> None:
     """
     Rooms, places and items are found by their identifier, their type and their more
@@ -102,7 +298,21 @@ def test_query_answers_with_the_matching_rooms_places_and_items(
         query=EqlQuery(eql=eql)
     )
 
-    assert result.text == expected_text
+    assert json.loads(result.text) == expected_answer
+
+
+def test_answer_is_one_line_of_json_and_names_a_room_without_places_alone(
+    world_graph: WorldGraph,
+) -> None:
+    """
+    The answer is short, since every token of it counts for the model.
+    """
+    result = WorldQueryEngine(
+        world_graph=replace(world_graph, places=(), objects=())
+    ).answer_query(query=EqlQuery.from_room_word(word="kitchen"))
+
+    assert "\n" not in result.text
+    assert json.loads(result.text) == {AnswerKey.ROOMS: [{AnswerKey.NAME: "kitchen_1"}]}
 
 
 def test_open_container_shows_what_is_inside(world_graph: WorldGraph) -> None:
@@ -116,23 +326,63 @@ def test_open_container_shows_what_is_inside(world_graph: WorldGraph) -> None:
         world_graph=world_graph, open_containers=frozenset({"fridge_1"})
     ).answer_query(query=query)
 
-    assert closed.text == "kitchen_1: fridge_1 [closed] (bowl_1)"
-    assert opened.text == "kitchen_1: fridge_1 [open] (bowl_1, tomato_1)"
+    assert json.loads(closed.text) == {
+        AnswerKey.ROOMS: [
+            describe_room(
+                name="kitchen_1",
+                places=[
+                    describe_place(name="fridge_1", is_open=False, items=["bowl_1"])
+                ],
+            )
+        ]
+    }
+    assert json.loads(opened.text) == {
+        AnswerKey.ROOMS: [
+            describe_room(
+                name="kitchen_1",
+                places=[
+                    describe_place(
+                        name="fridge_1", is_open=True, items=["bowl_1", "tomato_1"]
+                    )
+                ],
+            )
+        ]
+    }
 
 
 @pytest.mark.parametrize(
-    ("query", "expected_text"),
+    ("query", "expected_answer"),
     [
         (
             EqlQuery.from_object_word(word="apple"),
-            "kitchen_1: side_table_1 (apple_1)\nholding: cup_1",
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="kitchen_1",
+                        places=[describe_place(name="side_table_1", items=["apple_1"])],
+                    )
+                ],
+                AnswerKey.HOLDING: ["cup_1"],
+            },
         ),
-        (EqlQuery.from_object_word(word="cup"), "No matches.\nholding: cup_1"),
-        (EqlQuery.from_room_word(word="bedroom"), "bedroom_1: desk_1"),
+        (
+            EqlQuery.from_object_word(word="cup"),
+            {AnswerKey.ROOMS: [], AnswerKey.HOLDING: ["cup_1"]},
+        ),
+        (
+            EqlQuery.from_room_word(word="bedroom"),
+            {
+                AnswerKey.ROOMS: [
+                    describe_room(
+                        name="bedroom_1", places=[describe_place(name="desk_1")]
+                    )
+                ]
+            },
+        ),
     ],
 )
 def test_only_an_answer_about_objects_says_what_the_robot_holds(
-    world_graph: WorldGraph, query: EqlQuery, expected_text: str
+    world_graph: WorldGraph, query: EqlQuery, expected_answer: dict[AnswerKey, Any]
 ) -> None:
     """
     The held cup is at no place, so it never is a match, but every answer about objects
@@ -143,8 +393,10 @@ def test_only_an_answer_about_objects_says_what_the_robot_holds(
 
     result = engine.execute_query(query=query)
 
-    assert result.text == expected_text
-    assert ("cup_1" in engine.revealed_object_identifiers) == ("cup_1" in expected_text)
+    assert json.loads(result.text) == expected_answer
+    assert ("cup_1" in engine.revealed_object_identifiers) == (
+        AnswerKey.HOLDING in expected_answer
+    )
 
 
 # %% what an answer reveals
@@ -158,7 +410,17 @@ def test_answer_stops_at_the_maximum_and_reveals_only_what_it_names(
 
     result = engine.execute_query(query=EqlQuery.from_place_words(place_word="table"))
 
-    assert result.text == "kitchen_1: side_table_1 (apple_1, knife_1)\nMore matches: 1"
+    assert json.loads(result.text) == {
+        AnswerKey.ROOMS: [
+            describe_room(
+                name="kitchen_1",
+                places=[
+                    describe_place(name="side_table_1", items=["apple_1", "knife_1"])
+                ],
+            )
+        ],
+        AnswerKey.MORE_MATCHES: 1,
+    }
     assert engine.revealed_location_identifiers == {"kitchen_1", "side_table_1"}
     assert engine.revealed_object_identifiers == {"apple_1", "knife_1"}
 

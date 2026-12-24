@@ -5,6 +5,7 @@ the four ways of asking.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import replace
 
@@ -21,7 +22,7 @@ from cramspeech.planning_core.conversation import (
     MultiTurnChatFormatter,
     PlanningConversation,
 )
-from cramspeech.planning_core.eql import EqlQuery
+from cramspeech.planning_core.eql import AnswerKey, EqlQuery
 from cramspeech.planning_core.world import (
     HouseholdItemNode,
     PlaceCapability,
@@ -163,7 +164,8 @@ def test_each_strategy_asks_its_queries(
 
     assert turns_of(conversation=conversation) == expected_turns
     assert all(
-        exchange.responses == ("No matches.",)
+        [json.loads(response) for response in exchange.responses]
+        == [{AnswerKey.ROOMS: []}]
         for exchange in conversation.exchanges
         if exchange.is_mistake
     )
@@ -412,7 +414,9 @@ def test_oracle_asks_once_for_the_object_it_frees_its_hand_for(
     assert turns_of(conversation=conversation) == [
         (False, [EqlQuery.from_object_word(word="apple").eql])
     ]
-    assert conversation.exchanges[0].responses[0].endswith("holding: cup_9")
+    assert json.loads(conversation.exchanges[0].responses[0])[AnswerKey.HOLDING] == [
+        "cup_9"
+    ]
 
 
 def test_every_query_word_of_every_drawn_episode_was_read_before(

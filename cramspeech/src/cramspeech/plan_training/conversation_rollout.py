@@ -13,6 +13,7 @@ from typing_extensions import Sequence
 from cramspeech.plan_dataset.dataset import (
     TaskBundle,
 )
+from cramspeech.plan_training.episode_responder import EpisodeResponder
 from cramspeech.plan_training.exceptions import QueryTurnLimitReached
 from cramspeech.plan_training.scoring import (
     ConversationScorer,
@@ -20,10 +21,13 @@ from cramspeech.plan_training.scoring import (
 )
 from cramspeech.planning_core.conversation import (
     AssistantTurn,
+    Exchange,
     MultiTurnChatFormatter,
+    PlanExchange,
     PlanningConversation,
     PlanTurn,
     QueryExchange,
+    QueryTurn,
 )
 from cramspeech.planning_core.exceptions import (
     PlanLanguageError,
@@ -79,9 +83,14 @@ class ConversationRollout:
     The episode the model plans.
     """
 
+    responder: EpisodeResponder
+    """
+    Answers the plans of the model.
+    """
+
     engine: WorldQueryEngine
     """
-    Answers the queries of the model on the map of the episode.
+    Answers the queries of the model on the present map of the episode.
     """
 
     prompt_text: str
@@ -107,9 +116,9 @@ class ConversationRollout:
     other.
     """
 
-    exchanges: tuple[QueryExchange, ...] = ()
+    exchanges: tuple[Exchange, ...] = ()
     """
-    The turns of queries so far and their answers.
+    The turns so far and their answers.
     """
 
     conversation: PlanningConversation | PlanLanguageError | None = None
@@ -147,8 +156,8 @@ class ConversationRolloutRunner:
 
     oracle_writes_queries: bool = False
     """
-    Whether a rollout starts after the queries and answers of the oracle, so that the
-    model writes only the plan.
+    Whether a rollout starts after every turn of the oracle but the last, so that the
+    model writes only the last plan.
     """
 
     formatter: MultiTurnChatFormatter = field(default_factory=MultiTurnChatFormatter)
@@ -173,10 +182,10 @@ class ConversationRolloutRunner:
             exchanges=self.first_exchanges(episode=episode),
         )
 
-    def first_exchanges(self, *, episode: TaskBundle) -> tuple[QueryExchange, ...]:
+    def first_exchanges(self, *, episode: TaskBundle) -> tuple[Exchange, ...]:
         """
         :param episode: An episode.
-        :return: The queries and answers before the model writes anything.
+        :return: The turns and answers before the model writes anything.
         """
         return episode.conversation.exchanges if self.oracle_writes_queries else ()
 
@@ -216,13 +225,12 @@ class ConversationRolloutRunner:
         :param episode: An episode.
         :return: Its rollout before the model wrote anything.
         """
-        state = episode.drawn_instruction.state
         prompt_text = self.render_first_prompt(episode=episode)
+        responder = EpisodeResponder(episode=episode)
         return ConversationRollout(
             episode=episode,
-            engine=WorldQueryEngine.from_snapshot(
-                snapshot=state.to_believed_snapshot(world_graph=episode.world_graph)
-            ),
+            responder=responder,
+            engine=WorldQueryEngine.from_snapshot(snapshot=responder.snapshot),
             prompt_text=prompt_text,
             prompt_token_ids=self.tokenizer.encode_text(text=prompt_text),
             exchanges=self.first_exchanges(episode=episode),
@@ -242,16 +250,53 @@ class ConversationRolloutRunner:
         if isinstance(turn, PlanLanguageError):
             rollout.conversation = turn
             return
-        instruction = rollout.episode.drawn_instruction
         if isinstance(turn, PlanTurn):
-            rollout.conversation = PlanningConversation(
-                instruction=instruction.sentence,
-                robot_location=instruction.state.robot_location,
-                exchanges=rollout.exchanges,
-                plan_turn=turn,
-            )
+            self.answer_plan(rollout=rollout, turn=turn)
+        else:
+            self.answer_queries(rollout=rollout, turn=turn)
+        if rollout.conversation is None:
+            self.add_answers(rollout=rollout)
+
+    def answer_plan(self, *, rollout: ConversationRollout, turn: PlanTurn) -> None:
+        """
+        Ends the rollout with the plan, or adds why it did not finish the instruction.
+
+        :param rollout: An unfinished rollout.
+        :param turn: The plan the model wrote.
+        """
+        instruction = rollout.episode.drawn_instruction
+        conversation = PlanningConversation(
+            instruction=instruction.sentence,
+            robot_location=instruction.state.robot_location,
+            exchanges=rollout.exchanges,
+            plan_turn=turn,
+        )
+        response = (
+            None
+            if self.oracle_writes_queries
+            else rollout.responder.answer_plan(conversation=conversation)
+        )
+        if response is None:
+            rollout.conversation = conversation
             return
-        query_turn_count = len(rollout.exchanges)
+        rollout.exchanges += (PlanExchange(turn=turn, response=response),)
+        rollout.engine = WorldQueryEngine.from_snapshot(
+            snapshot=rollout.responder.snapshot,
+            read_texts=[
+                text
+                for exchange in rollout.exchanges
+                for text in exchange.response_texts
+            ],
+        )
+
+    def answer_queries(self, *, rollout: ConversationRollout, turn: QueryTurn) -> None:
+        """
+        Adds the answers of the query tool, or ends a rollout that may ask no more.
+
+        :param rollout: An unfinished rollout.
+        :param turn: The queries the model wrote.
+        """
+        query_turn_count = QueryExchange.count_query_turns(exchanges=rollout.exchanges)
         if (
             self.oracle_writes_queries
             or query_turn_count == self.maximum_query_turn_count
@@ -269,6 +314,15 @@ class ConversationRolloutRunner:
                 ),
             ),
         )
+
+    def add_answers(self, *, rollout: ConversationRollout) -> None:
+        """
+        Adds the tokens after the last turn of the model up to where the next one
+        begins.
+
+        :param rollout: An unfinished rollout, whose last turn was answered.
+        """
+        instruction = rollout.episode.drawn_instruction
         messages = self.formatter.prompt_messages(
             instruction=instruction.sentence,
             robot_location=instruction.state.robot_location,

@@ -30,6 +30,7 @@ from cramspeech.plan_dataset.simulation import (
 )
 from cramspeech.planning_core.plan_language import (
     AnswerQuestionStep,
+    AskStep,
     CloseStep,
     CountObjectsStep,
     CountPeopleStep,
@@ -43,6 +44,7 @@ from cramspeech.planning_core.plan_language import (
     NavigateToPersonStep,
     OpenStep,
     PickUpStep,
+    PersonName,
     PlaceStep,
     PlanAction,
     PlanKeyword,
@@ -812,6 +814,32 @@ class SayAction(ActionDefinition[SayStep]):
         for text in search.texts:
             if text != SayToken.RESULT or state.last_result is not None:
                 yield SayStep(text=text)
+
+
+@dataclass(kw_only=True)
+class AskAction(ActionDefinition[AskStep]):
+    """
+    Asks the person beside the robot a question.
+    """
+
+    def apply(
+        self, *, step: AskStep, state: SymbolicState, engine: ActionTransitionEngine
+    ) -> SymbolicState | FailureKind:
+        person = engine.reach_person(state=state, words=step.person)
+        if isinstance(person, FailureKind):
+            return person
+        return replace(
+            state,
+            person_beside_robot=person.name,
+            asked_questions=(*state.asked_questions, step.text),
+        )
+
+    def propose_candidates(
+        self, *, state: SymbolicState, search: CommandSearch
+    ) -> Iterator[AskStep]:
+        if PersonName.OPERATOR in search.reachable_person_names(state=state):
+            for question in search.questions:
+                yield AskStep(person=PersonName.OPERATOR, text=question)
 
 
 @dataclass(kw_only=True)

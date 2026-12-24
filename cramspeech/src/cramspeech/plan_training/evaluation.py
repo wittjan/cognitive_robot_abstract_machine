@@ -30,6 +30,7 @@ from cramspeech.plan_dataset.dataset import (
 )
 from cramspeech.plan_dataset.simulation import FailureKind, SituationKind
 from cramspeech.plan_training.command_line import CommandLineSettings
+from cramspeech.plan_training.episode_responder import EpisodeResponder
 from cramspeech.plan_training.scoring import (
     ConversationScorer,
     EpisodeEvaluation,
@@ -177,14 +178,14 @@ class FailedEpisode:
     What the planner asked, in order.
     """
 
-    plan_text: str
+    plan_texts: tuple[str, ...]
     """
-    The plan the planner wrote, or why it wrote none.
+    The plans of the planner that ran, in order, or why it wrote none.
     """
 
-    expected_plan_text: str
+    expected_plan_texts: tuple[str, ...]
     """
-    The shortest plan that reaches the goal.
+    The shortest plans that reach the goal.
     """
 
     @classmethod
@@ -204,12 +205,14 @@ class FailedEpisode:
             queries=(
                 tuple(query.eql for query in conversation.queries) if wrote_plan else ()
             ),
-            plan_text=(
-                conversation.plan_turn.plan.to_python_text()
+            plan_texts=(
+                tuple(plan.to_python_text() for plan in conversation.run_plans)
                 if wrote_plan
-                else conversation.error_message()
+                else (conversation.error_message(),)
             ),
-            expected_plan_text=drawn_instruction.plan.to_python_text(),
+            expected_plan_texts=tuple(
+                plan.to_python_text() for plan in drawn_instruction.plans
+            ),
         )
 
 
@@ -302,16 +305,22 @@ class InteractiveEpisodeEvaluator:
     def evaluate_episode(self, *, episode: TaskBundle) -> EpisodeEvaluation:
         """
         :param episode: The episode to plan.
-        :return: The report and the reward of the plan, which may make as many queries
+        :return: The report and the reward of the plans, which may make as many queries
             as the oracle conversation of the episode without losing reward.
         """
-        drawn_instruction = episode.drawn_instruction
+        responder = EpisodeResponder(episode=episode)
         conversation = self.planner.plan_instruction(
-            instruction=drawn_instruction.sentence,
-            snapshot=drawn_instruction.state.to_believed_snapshot(
-                world_graph=episode.world_graph
-            ),
+            instruction=episode.drawn_instruction.sentence,
+            snapshot=responder.snapshot,
         )
+        while isinstance(conversation, PlanningConversation) and (
+            response := responder.answer_plan(conversation=conversation)
+        ):
+            conversation = self.planner.continue_conversation(
+                conversation=conversation,
+                response=response,
+                snapshot=responder.snapshot,
+            )
         return self.conversation_scorer.score_conversation(
             episode=episode, conversation=conversation
         )

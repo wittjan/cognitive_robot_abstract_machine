@@ -51,11 +51,11 @@ from cramspeech.plan_dataset.planner import (
     AStarPlanner,
     CommandGoal,
     CommandVocabulary,
-    CompletedPlan,
+    FollowUpPlan,
     InstructionGoal,
-    ObjectMovedGoal,
     NestedTupleJSONSerializer,
-    PlanVerifier,
+    ObjectMovedGoal,
+    PlanExecution,
     RobotAtGoal,
 )
 from cramspeech.plan_dataset.simulation import (
@@ -75,6 +75,7 @@ from cramspeech.planning_core.plan_language import (
     PersonName,
     SayToken,
 )
+from cramspeech.planning_core.plan_response import PlanResult
 from cramspeech.planning_core.world import (
     HouseholdItemNode,
     ObjectNode,
@@ -124,17 +125,24 @@ class BoundCommand:
     polite request wraps.
     """
 
+    operator_answer: str = ""
+    """
+    What the operator says if the robot asks a question about the command.
+    """
+
     def compose(self, *, second: BoundCommand) -> BoundCommand | None:
         """
         :param second: The command the operator says after this one.
         :return: The command that asks for both, whose path lists the paths of both, or
-            none if either has two stages or the words for a person of one also fit a
+            none if either has two stages or takes several attempts, or the words for a person of one also fit a
             person of the other. Both are done in any order, unless one only asks the
             robot to go somewhere.
         """
         if (
             len(self.goal.stages) > 1
             or len(second.goal.stages) > 1
+            or self.goal.earlier_attempts
+            or second.goal.earlier_attempts
             or self.goal.has_person_described_by(other=second.goal)
             or second.goal.has_person_described_by(other=self.goal)
         ):
@@ -172,7 +180,21 @@ class BoundCommand:
         vocabulary = self.goal.vocabulary.union(
             other=CommandVocabulary(object_names=frozenset({object_identifier}))
         )
-        return replace(self, goal=replace(self.goal, vocabulary=vocabulary))
+        return replace(
+            self,
+            goal=replace(
+                self.goal,
+                vocabulary=vocabulary,
+                earlier_attempts=tuple(
+                    attempt
+                    if attempt.asks_question
+                    else replace(
+                        attempt, vocabulary=vocabulary.union(other=attempt.vocabulary)
+                    )
+                    for attempt in self.goal.earlier_attempts
+                ),
+            ),
+        )
 
 
 @dataclass(kw_only=True)
@@ -213,6 +235,11 @@ class CommandBinder:
     ones.
     """
 
+    maximum_searched_places: int = 3
+    """
+    At how many places the robot looks for an object before it asks.
+    """
+
     placeholder_numbers: Iterator[int] = field(default_factory=lambda: count(1))
     """
     The numbers of the names of what a planner assumes, which no two commands share.
@@ -237,15 +264,12 @@ class CommandBinder:
         )
 
     @cached_property
-    def removed_object(self) -> ObjectNode | None:
+    def changed_object(self) -> ObjectNode | None:
         """
-        An object of the type that the situation removed from the world, or none if it
-        removed no type.
+        The object the situation is about, which a command without a location then
+        names, or none if the situation is about no object the robot has to look for.
         """
-        if (
-            self.situation is None
-            or self.situation.kind is not SituationKind.UNFULFILLABLE_TARGET
-        ):
+        if self.situation is None or not self.situation.kind.is_about_missing_object:
             return None
         return self.world_graph.objects_by_identifier[self.situation.changed_identifier]
 
@@ -390,6 +414,7 @@ class CommandBinder:
             needs_world_query=draft.needs_world_query,
             mentions=draft.vocabulary,
             stands_alone=any(template.stands_alone for template in templates),
+            operator_answer=draft.operator_answer,
         )
 
     # %% choosing
@@ -483,20 +508,27 @@ class CommandBinder:
         )
 
     def named_objects(
-        self, *, words: str, places: dict[str, ObjectLocation]
+        self,
+        *,
+        words: str,
+        places: dict[str, ObjectLocation],
+        includes_hidden: bool = False,
     ) -> tuple[ObjectNode, ...]:
         """
         :param words: Spoken words for objects.
         :param places: Where objects are, as the truth or the map has it.
-        :return: The objects the words name that no closed container hides, in the order
-            of the world.
+        :param includes_hidden: Whether an object counts that a closed container hides.
+        :return: The objects the words name, in the order of the world.
         """
         return tuple(
             item
             for item in self.world_graph.objects
             if item.identifier in places
             and words.casefold() in item.names
-            and self.state.is_reachable(location=places[item.identifier])
+            and (
+                includes_hidden
+                or self.state.is_reachable(location=places[item.identifier])
+            )
         )
 
     def choose_unlocated_words(
@@ -504,13 +536,13 @@ class CommandBinder:
     ) -> WordsOption | None:
         """
         :param words_slot: The slot that names the object.
-        :return: Words for an object the robot could see, or for one that the situation
-            removed from the world, or none if there is none.
+        :return: Words for an object the robot could see, or for the one the situation is
+            about, or none if there is none.
         """
         items = (
             self.named_objects(words=ObjectWord.OBJECT, places=self.state.object_places)
-            if self.removed_object is None
-            else (self.removed_object,)
+            if self.changed_object is None
+            else (self.changed_object,)
         )
         options = [
             option
@@ -519,47 +551,42 @@ class CommandBinder:
         ]
         return self.random_number_generator.choice(options) if options else None
 
-    def plausible_room_identifier(
-        self, *, visible_objects: tuple[ObjectNode, ...]
-    ) -> str | None:
+    def likely_containers(self, *, item: ObjectNode) -> tuple[str, ...]:
         """
-        :param visible_objects: Objects of one type that the map does not show.
-        :return: The room whose mapped objects share the most categories with them, the
-            first of such rooms in the world, provided one of the objects really is
-            there, or none.
+        :param item: An object the map does not show.
+        :return: The closed furniture in which it is worth looking for the object, in the
+            order of the world.
         """
-        categories = {
-            category for item in visible_objects for category in item.category_labels
-        }
-        neighbours = Counter(
-            self.world_graph.places_by_identifier[
-                location.location_identifier
-            ].room_identifier
-            for location in self.state.believed_object_locations
-            if location.location_identifier in self.world_graph.places_by_identifier
-            and categories.intersection(
-                self.world_graph.objects_by_identifier[
-                    location.object_identifier
-                ].category_labels
-            )
+        return tuple(
+            place.identifier
+            for place in self.world_graph.places
+            if PlaceCapability.OPENABLE in place.capabilities
+            and place.identifier not in self.state.open_containers
+            and self.catalog.search_rules.is_likely_in(item=item, container=place)
         )
-        room_identifier = max(
-            (room.identifier for room in self.world_graph.rooms),
-            key=neighbours.__getitem__,
-            default=None,
+
+    def choose_spoken_place(
+        self, *, identifiers: frozenset[str]
+    ) -> SpokenLocation | None:
+        """
+        :param identifiers: Some places.
+        :return: One of them that a sentence can name, or none.
+        """
+        locations = [
+            location
+            for location in self.spoken_locations
+            if location.identifier in identifiers
+        ]
+        return self.random_number_generator.choice(locations) if locations else None
+
+    def chooses_definite_article(self) -> bool:
+        """
+        :return: Whether the next sentence says *the* object instead of *an* object,
+            which only everyday speech does.
+        """
+        return self.uses_everyday_words and self.random_number_generator.choice(
+            (True, False)
         )
-        visible_room_identifiers = {
-            self.world_graph.places_by_identifier[
-                self.state.object_places[item.identifier].location_identifier
-            ].room_identifier
-            for item in visible_objects
-        }
-        if (
-            neighbours[room_identifier] == 0
-            or room_identifier not in visible_room_identifiers
-        ):
-            return None
-        return room_identifier
 
     def seen_from(self, *, location_identifier: str) -> SymbolicState:
         """
@@ -927,13 +954,14 @@ class CommandBinder:
             return followup_text
         if slot == TemplateSlot.ARTICLE:
             return match[0]
-        if slot == TemplateSlot.OBJECT_ARTICLE:
-            is_definite = self.uses_everyday_words and (
-                self.random_number_generator.choice((True, False))
-            )
-            return "the" if is_definite else f"{{{TemplateSlot.ARTICLE}}}"
         if slot in slot_values:
             return slot_values[slot]
+        if slot == TemplateSlot.OBJECT_ARTICLE:
+            return (
+                "the"
+                if self.chooses_definite_article()
+                else CommandTemplate.article_slot
+            )
         return self.words_of_slot(slot=slot)
 
 
@@ -1088,6 +1116,12 @@ class CommandRequirements:
     Whether the command has to make the robot take an object into its hand.
     """
 
+    is_single_attempt: bool = False
+    """
+    Whether the robot must not have to look for something or ask, because the command
+    merges with another one or an earlier command needs that already.
+    """
+
     def drop_first_command_rules(self) -> CommandRequirements:
         """
         :return: The requirements for the commands after the first, which alone has to
@@ -1103,6 +1137,7 @@ class CommandRequirements:
         return (
             command.path not in self.used_paths
             and not (self.is_single_stage and len(command.goal.stages) > 1)
+            and not (self.is_single_attempt and command.goal.earlier_attempts)
             and not (self.is_query_free and command.needs_world_query)
             and (self.allows_stand_alone or not command.stands_alone)
             and (
@@ -1152,7 +1187,7 @@ class DrawnInstruction(NestedTupleJSONSerializer):
 
     plan: InstructionPlan
     """
-    The shortest plan, which the truth accepts.
+    The shortest plan for what the robot knows when it gets the instruction.
     """
 
     situation_kind: SituationKind
@@ -1184,6 +1219,49 @@ class DrawnInstruction(NestedTupleJSONSerializer):
     """
     What the sentence names for each command of the goal, also for a refused one.
     """
+
+    follow_ups: tuple[FollowUpPlan, ...] = ()
+    """
+    The plans after the first, each for the moment in which the one before stopped.
+
+    The truth accepts the last one.
+    """
+
+    operator_answer: str = ""
+    """
+    What the operator says to a question.
+    """
+
+    @property
+    def plans(self) -> tuple[InstructionPlan, ...]:
+        """
+        All plans, in order.
+        """
+        return (self.plan, *(follow_up.plan for follow_up in self.follow_ups))
+
+    def start_execution(self, *, world_graph: WorldGraph) -> PlanExecution:
+        """
+        :param world_graph: The world of the instruction.
+        :return: A run of plans for the instruction, before the first one.
+        """
+        return PlanExecution(
+            world_graph=world_graph,
+            goal=self.goal,
+            state=self.state,
+            operator_answer=self.operator_answer,
+        )
+
+    @property
+    def step_count(self) -> int:
+        """
+        How many steps the robot runs over all plans.
+
+        A plan that failed counts up to the step that failed.
+        """
+        return len(self.plans[-1].steps) + sum(
+            follow_up.response.step - (follow_up.response.result is PlanResult.FAILED)
+            for follow_up in self.follow_ups
+        )
 
 
 @dataclass(kw_only=True)
@@ -1237,7 +1315,8 @@ class InstructionDrawer:
 
     situation_shares: dict[SituationKind, float] = field(
         default_factory=lambda: {
-            SituationKind.CLEAN_MAP: 0.35,
+            SituationKind.CLEAN_MAP: 0.25,
+            SituationKind.HIDDEN_OBJECT: 0.10,
             SituationKind.STALE_OBJECT_LOCATION: 0.12,
             SituationKind.UNMAPPED_OBJECT: 0.12,
             SituationKind.UNFULFILLABLE_TARGET: 0.12,
@@ -1337,7 +1416,8 @@ class InstructionDrawer:
             else self.choose_compositions(
                 command_count=self.command_count_balance.choose_rarest(
                     random_number_generator=self.random_number_generator
-                )
+                ),
+                is_first_single=situation.kind.is_about_missing_object,
             )
         )
         hand_is_occupied = situation.kind is SituationKind.OCCUPIED_HAND
@@ -1375,14 +1455,18 @@ class InstructionDrawer:
                 object_identifier=situation.changed_identifier
             )
         goal = InstructionGoal(commands=tuple(command.goal for command in commands))
+        operator_answer = "".join(command.operator_answer for command in commands)
         allowed_identifiers = binder.allowed_identifiers(goals=goal.commands)
-        plan = self.find_accepted_plan(
+        plans = AStarPlanner(
             world_graph=world_graph,
+            maximum_expanded_states=self.maximum_expanded_states,
+        ).plan_until_done(
             goal=goal,
             state=situation.state,
             allowed_identifiers=allowed_identifiers,
+            operator_answer=operator_answer,
         )
-        if plan is None:
+        if plans is None:
             return None
         paths = tuple(command.path for group in command_groups for command in group)
         return DrawnInstruction(
@@ -1390,7 +1474,9 @@ class InstructionDrawer:
             goal=goal,
             state=situation.state,
             allowed_identifiers=allowed_identifiers,
-            plan=plan,
+            plan=plans.first_plan,
+            follow_ups=plans.follow_ups,
+            operator_answer=operator_answer,
             situation_kind=situation.kind,
             style=style,
             command_paths=paths,
@@ -1490,39 +1576,6 @@ class InstructionDrawer:
         for path in drawn_instruction.command_paths:
             self.path_balance.record_choice(choice=path)
 
-    def find_accepted_plan(
-        self,
-        *,
-        world_graph: WorldGraph,
-        goal: InstructionGoal,
-        state: SymbolicState,
-        allowed_identifiers: frozenset[str],
-    ) -> InstructionPlan | None:
-        """
-        :param world_graph: The world of the instruction.
-        :param goal: What the instruction asks for.
-        :param state: The moment before the first step.
-        :param allowed_identifiers: The identifiers the plan may name.
-        :return: The shortest plan under the map if the truth accepts it, or none.
-        """
-        plan = AStarPlanner(
-            world_graph=world_graph,
-            maximum_expanded_states=self.maximum_expanded_states,
-        ).plan_instruction(
-            goal=goal, state=state, allowed_identifiers=allowed_identifiers
-        )
-        if plan is None:
-            return None
-        report = PlanVerifier(world_graph=world_graph).verify_plan(
-            plan_text=plan.to_python_text(),
-            goal=goal,
-            state=state,
-            allowed_identifiers=allowed_identifiers,
-        )
-        if isinstance(report, CompletedPlan) and report.is_goal_reached:
-            return plan
-        return None
-
     def draw_situation(
         self, *, world_graph: WorldGraph, is_query_free: bool
     ) -> Situation:
@@ -1567,9 +1620,13 @@ class InstructionDrawer:
         )
         return next(situation for situation in situations if situation is not None)
 
-    def choose_compositions(self, *, command_count: int) -> tuple[bool, ...]:
+    def choose_compositions(
+        self, *, command_count: int, is_first_single: bool
+    ) -> tuple[bool, ...]:
         """
         :param command_count: How many commands the instruction has.
+        :param is_first_single: Whether the first command merges with no other, since it
+            may take several attempts.
         :return: Whether each command merges two commands, each chosen as if the ones
             before it were already kept.
         """
@@ -1578,8 +1635,10 @@ class InstructionDrawer:
             counts=Counter(self.composition_balance.counts),
         )
         compositions = []
-        for _ in range(command_count):
-            is_composed = planned.choose_rarest(
+        for index in range(command_count):
+            is_composed = not (
+                index == 0 and is_first_single
+            ) and planned.choose_rarest(
                 random_number_generator=self.random_number_generator
             )
             planned.record_choice(choice=is_composed)
@@ -1610,6 +1669,11 @@ class InstructionDrawer:
                     requirements.drop_first_command_rules() if groups else requirements,
                     used_paths=frozenset(
                         command.path for earlier in groups for command in earlier
+                    ),
+                    is_single_attempt=any(
+                        command.goal.earlier_attempts
+                        for earlier in groups
+                        for command in earlier
                     ),
                 ),
             )
@@ -1642,6 +1706,7 @@ class InstructionDrawer:
                     used_paths=requirements.used_paths
                     | {earlier.path for earlier in group},
                     is_single_stage=is_composed,
+                    is_single_attempt=is_composed or requirements.is_single_attempt,
                 ),
             )
             if command is None:

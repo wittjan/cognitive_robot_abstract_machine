@@ -40,7 +40,10 @@ from cramspeech.plan_training.scoring import (
     PlanOutcome,
     PlanRewardScorer,
 )
-from cramspeech.planning_core.plan_language import InstructionPlan
+from cramspeech.planning_core.plan_language import (
+    InstructionPlan,
+    NavigateToLocationStep,
+)
 from cramspeech.planning_core.world import (
     WorldGraph,
 )
@@ -100,13 +103,21 @@ def test_planner_writing_nothing_reaches_no_goal(episodes: list[TaskBundle]) -> 
 
 
 def test_plan_naming_a_location_no_answer_showed_fails(
-    episodes: list[TaskBundle],
+    catalog: CommandCatalog, command_world: WorldGraph
 ) -> None:
     """
     The plan of the oracle without its queries names a location the planner never looked
     up.
     """
-    episode = next(episode for episode in episodes if episode.conversation.exchanges)
+    episode = next(
+        episode
+        for episode in EpisodeGenerator(
+            catalog=catalog, seed=0, episodes_per_world=10
+        ).generate_split(
+            split=DatasetSplit.TRAIN, world_graphs=[command_world], episode_count=10
+        )
+        if isinstance(episode.drawn_instruction.plan.steps[0], NavigateToLocationStep)
+    )
     planner = PlannerRepeatingConversations(
         conversations_by_instruction={
             episode.drawn_instruction.sentence: replace(
@@ -233,8 +244,10 @@ def test_summary_lists_the_failed_episode_and_reads_back(
         situation=failed_instruction.situation_kind,
         outcome=PlanOutcome.UNREADABLE,
         queries=(),
-        plan_text=evaluations[1].conversation.error_message(),
-        expected_plan_text=failed_instruction.plan.to_python_text(),
+        plan_texts=(evaluations[1].conversation.error_message(),),
+        expected_plan_texts=tuple(
+            plan.to_python_text() for plan in failed_instruction.plans
+        ),
     )
     assert from_json(json.loads(json.dumps(to_json(failed_episode)))) == failed_episode
 

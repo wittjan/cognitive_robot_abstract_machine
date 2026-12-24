@@ -17,7 +17,6 @@ from cramspeech.plan_dataset.planner import (
     CompletedPlan,
     ContainersLeftOpen,
     FailedStep,
-    PlanVerifier,
     UnreadablePlan,
     VerificationReport,
 )
@@ -254,7 +253,7 @@ class ConversationScorer:
             report=report,
             reward=self.reward_scorer.score_plan(
                 report=report,
-                optimal_step_count=len(episode.drawn_instruction.plan.steps),
+                optimal_step_count=episode.drawn_instruction.step_count,
                 query_count=query_count,
                 query_budget=len(episode.conversation.queries),
             ),
@@ -271,17 +270,21 @@ class ConversationScorer:
         """
         :param episode: The episode the conversation plans.
         :param conversation: What the planner wrote.
-        :return: What running its plan on the truth of the world showed, where a step
+        :return: What running its plans on the truth of the world showed, where a step
             that names a room or place no answer of the conversation showed, and not
             where the robot stands, or an object by its identifier that no answer
             showed, names something unrevealed. A plan may name any object by its word.
         """
         if isinstance(conversation, PlanLanguageError):
             return UnreadablePlan(error=conversation)
-        drawn_instruction = episode.drawn_instruction
-        return PlanVerifier(world_graph=episode.world_graph).verify_plan(
-            plan_text=conversation.plan_turn.plan.to_python_text(),
-            goal=drawn_instruction.goal,
-            state=drawn_instruction.state,
-            allowed_identifiers=episode.shown_identifiers(queries=conversation.queries),
+        execution = episode.drawn_instruction.start_execution(
+            world_graph=episode.world_graph
         )
+        for plan in conversation.run_plans:
+            execution.run_plan(
+                plan=plan,
+                allowed_identifiers=episode.shown_identifiers(
+                    queries=conversation.queries
+                ),
+            )
+        return execution.report()

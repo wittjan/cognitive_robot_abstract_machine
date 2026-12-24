@@ -84,6 +84,11 @@ class PlanAction(StrEnum):
     Listen to a question of a person and answer it.
     """
 
+    ASK = "ask"
+    """
+    Ask a person one question and wait for the answer.
+    """
+
     FOLLOW = "follow"
     """
     Walk behind a person.
@@ -767,6 +772,29 @@ class AnswerQuestionStep(PlanStep):
     @classproperty
     def action_name(cls) -> PlanAction:
         return PlanAction.ANSWER_QUESTION
+
+
+@dataclass(frozen=True, kw_only=True)
+class AskStep(PlanStep):
+    """
+    Ask the person beside the robot one question.
+
+    The plan stops there, since the next plan depends on the answer.
+    """
+
+    person: str
+    """
+    The name or discovered descriptor of the person who is asked.
+    """
+
+    text: str
+    """
+    The question.
+    """
+
+    @classproperty
+    def action_name(cls) -> PlanAction:
+        return PlanAction.ASK
 
 
 @dataclass(frozen=True, kw_only=True)

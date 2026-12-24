@@ -9,7 +9,11 @@ from dataclasses import replace
 
 import pytest
 from cramspeech.planning_core.eql import AnswerKey, EqlQuery, WorldQueryEngine
-from cramspeech.planning_core.world import HouseholdItemNode, WorldGraph
+from cramspeech.planning_core.world import (
+    HouseholdItemNode,
+    WorldGraph,
+    WorldSnapshot,
+)
 from typing_extensions import Any
 
 
@@ -281,7 +285,7 @@ def describe_place(
         ),
         (
             "an(entity(item).where(contains(item.names, 'tomato')))",
-            {AnswerKey.ROOMS: []},
+            {AnswerKey.ROOMS: [], AnswerKey.NOT_LOOKED_IN: ["fridge_1"]},
         ),
     ],
 )
@@ -367,7 +371,11 @@ def test_open_container_shows_what_is_inside(world_graph: WorldGraph) -> None:
         ),
         (
             EqlQuery.from_object_word(word="cup"),
-            {AnswerKey.ROOMS: [], AnswerKey.HOLDING: ["cup_1"]},
+            {
+                AnswerKey.ROOMS: [],
+                AnswerKey.NOT_LOOKED_IN: ["fridge_1"],
+                AnswerKey.HOLDING: ["cup_1"],
+            },
         ),
         (
             EqlQuery.from_room_word(word="bedroom"),
@@ -449,3 +457,65 @@ def test_bad_query_gets_the_error_text_and_reveals_nothing(
     assert result.text == WorldQueryEngine.error_text
     assert not engine.revealed_location_identifiers
     assert not engine.revealed_object_identifiers
+
+
+@pytest.mark.parametrize(
+    ("query", "snapshot_changes", "not_looked_in"),
+    [
+        (EqlQuery.from_object_word(word="plum"), {}, ["fridge_1"]),
+        (EqlQuery.from_object_word(word="apple"), {}, None),
+        (EqlQuery.from_room_word(word="bathroom"), {}, None),
+        (
+            EqlQuery.from_object_word(word="plum"),
+            {"open_containers": frozenset({"fridge_1"})},
+            None,
+        ),
+        (
+            EqlQuery.from_object_word(word="plum"),
+            {"searched_containers": frozenset({"fridge_1"})},
+            None,
+        ),
+    ],
+)
+def test_answer_without_an_object_names_the_closed_places_still_to_look_into(
+    world_graph: WorldGraph,
+    query: EqlQuery,
+    snapshot_changes: dict[str, frozenset[str]],
+    not_looked_in: list[str] | None,
+) -> None:
+    """
+    Only a missing object can be in a closed place, and only in one that neither stands
+    open nor was looked into.
+
+    A plan may name the places of the answer.
+    """
+    engine = WorldQueryEngine.from_snapshot(
+        snapshot=WorldSnapshot(
+            world_graph=world_graph, robot_location="bedroom_1", **snapshot_changes
+        )
+    )
+
+    answer = json.loads(engine.execute_query(query=query).text)
+
+    assert answer.get(AnswerKey.NOT_LOOKED_IN) == not_looked_in
+    assert set(not_looked_in or ()) <= engine.revealed_location_identifiers
+
+
+def test_engine_that_goes_on_knows_the_rooms_and_places_read_before(
+    world_graph: WorldGraph,
+) -> None:
+    """
+    The engine after a plan starts with where the robot stands and with every room and
+    place an earlier answer named.
+    """
+    snapshot = WorldSnapshot(world_graph=world_graph, robot_location="bedroom_1")
+    engine = WorldQueryEngine.from_snapshot(snapshot=snapshot)
+    answer = engine.execute_query(query=EqlQuery.from_object_word(word="apple"))
+
+    continued = WorldQueryEngine.from_snapshot(
+        snapshot=snapshot, read_texts=[answer.text]
+    )
+
+    assert (
+        continued.revealed_location_identifiers == engine.revealed_location_identifiers
+    )

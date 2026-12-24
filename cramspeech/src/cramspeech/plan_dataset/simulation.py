@@ -21,6 +21,7 @@ from cramspeech.plan_dataset.exceptions import (
 from cramspeech.planning_core.plan_language import (
     PersonFeature,
     PersonName,
+    PlanKeyword,
     PlanAction,
     SayToken,
 )
@@ -92,6 +93,12 @@ class FailureKind(StrEnum):
     it, so it could only know by chance that the object is there.
     """
 
+    NOT_SEEN_YET = "not_seen_yet"
+    """
+    The robot looks for an object or person where it does not know of one. This stops
+    no plan, since looking is how it finds out.
+    """
+
     PERSON_NOT_FOUND = "person_not_found"
     """
     The robot looks for a person, and nobody it sees fits the words.
@@ -122,6 +129,27 @@ class FailureKind(StrEnum):
     """
     The robot speaks while nobody stands beside it.
     """
+
+    def find_subject(self, *, state: SymbolicState, step: PlanStep) -> str:
+        """
+        :param state: The moment before the step.
+        :param step: The step that cannot run.
+        :return: The object, person or location the failure is about: the held object,
+            or where the robot stands if something is missing or closed there, or the
+            unknown person, or else what the step acts on.
+        """
+        if self is FailureKind.HAND_NOT_EMPTY:
+            return state.held_object_identifier
+        if self in (
+            FailureKind.OBJECT_NOT_FOUND,
+            FailureKind.PERSON_NOT_FOUND,
+            FailureKind.CONTAINER_CLOSED,
+            FailureKind.NO_LISTENER,
+        ):
+            return state.robot_location
+        if self is FailureKind.UNKNOWN_ENTITY:
+            return step.keyword_arguments()[PlanKeyword.PERSON]
+        return next(iter(step.keyword_arguments().values()))
 
 
 # %% people
@@ -715,6 +743,16 @@ class SymbolicState:
     The names of the people whose question the robot answered, in order.
     """
 
+    asked_questions: tuple[str, ...] = ()
+    """
+    The questions the robot asked, in order.
+    """
+
+    searched_containers: frozenset[str] = frozenset()
+    """
+    The places that open and that the robot has looked into.
+    """
+
     @cached_property
     def object_places(self) -> dict[str, ObjectLocation]:
         """
@@ -853,6 +891,7 @@ class SymbolicState:
             ),
             robot_location=self.robot_location,
             open_containers=self.open_containers,
+            searched_containers=self.searched_containers,
         )
 
     @classmethod
@@ -992,6 +1031,12 @@ class SituationKind(StrEnum):
     One object the robot could see is missing from the map.
     """
 
+    HIDDEN_OBJECT = "hidden_object"
+    """
+    The map is clean, and the instruction is about an object inside a closed container,
+    which the map does not show.
+    """
+
     ROBOT_HOLDING_OBJECT = "robot_holding_object"
     """
     The robot holds one object when the episode starts.
@@ -1008,6 +1053,19 @@ class SituationKind(StrEnum):
     Every object of one type is gone from the world and the map, so that a command for
     it cannot be carried out.
     """
+
+    @property
+    def is_about_missing_object(self) -> bool:
+        """
+        Whether the instruction is about an object that is not where the map shows it, so
+        that the robot has to look for it.
+        """
+        return self in (
+            SituationKind.STALE_OBJECT_LOCATION,
+            SituationKind.UNMAPPED_OBJECT,
+            SituationKind.HIDDEN_OBJECT,
+            SituationKind.UNFULFILLABLE_TARGET,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1028,7 +1086,7 @@ class Situation:
 
     changed_identifier: str | None = None
     """
-    The container or object the situation changed, or none on a clean map.
+    The container or object the situation is about, or none on a clean map.
     """
 
 
@@ -1055,6 +1113,7 @@ class SituationPerturber:
             SituationKind.OPEN_CONTAINER: self.open_container,
             SituationKind.STALE_OBJECT_LOCATION: self.move_object,
             SituationKind.UNMAPPED_OBJECT: self.unmap_object,
+            SituationKind.HIDDEN_OBJECT: self.choose_hidden_object,
             SituationKind.ROBOT_HOLDING_OBJECT: self.hold_object,
             SituationKind.OCCUPIED_HAND: self.occupy_hand,
             SituationKind.UNFULFILLABLE_TARGET: self.remove_object_type,
@@ -1188,6 +1247,26 @@ class SituationPerturber:
                 state,
                 believed_object_locations=state.believed_object_locations - {location},
             ),
+        )
+
+    def choose_hidden_object(
+        self, *, state: SymbolicState, random_number_generator: Random
+    ) -> Situation | None:
+        """
+        :return: The state unchanged with one object inside a closed container, or none
+            if no container holds objects.
+        """
+        candidates = sorted(
+            location.object_identifier
+            for location in state.object_locations
+            if not state.is_reachable(location=location)
+        )
+        if not candidates:
+            return None
+        return Situation(
+            kind=SituationKind.HIDDEN_OBJECT,
+            changed_identifier=random_number_generator.choice(candidates),
+            state=state,
         )
 
     def hold_object(

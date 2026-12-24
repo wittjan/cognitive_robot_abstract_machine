@@ -4,6 +4,8 @@ Conversations a model plans turn by turn with the world query tool.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from cramspeech.plan_dataset.commands import (
     CommandCatalog,
@@ -21,6 +23,7 @@ from cramspeech.plan_training.scoring import (
 from cramspeech.planning_core.conversation import (
     ChatMarkup,
     MultiTurnChatFormatter,
+    QueryExchange,
 )
 from cramspeech.planning_core.exceptions import (
     PlanLanguageError,
@@ -31,17 +34,22 @@ from ..dataset.rollout_stand_ins import CharacterTokenizer, GeneratorWritingTurn
 
 
 # %% fixtures
-@pytest.fixture
-def episode(catalog: CommandCatalog, command_world: WorldGraph) -> TaskBundle:
+@pytest.fixture(params=[1, 2], ids=["one plan", "two plans"])
+def episode(
+    request: pytest.FixtureRequest, catalog: CommandCatalog, command_world: WorldGraph
+) -> TaskBundle:
     """
-    :return: An episode whose oracle asks for the world before it plans.
+    :return: An episode whose oracle asks for the world first and needs that many plans.
     """
     return next(
         episode
-        for episode in EpisodeGenerator(catalog=catalog, seed=0).generate_split(
-            split=DatasetSplit.TRAIN, world_graphs=[command_world], episode_count=2
+        for episode in EpisodeGenerator(
+            catalog=catalog, seed=0, episodes_per_world=20, maximum_draws_per_world=60
+        ).generate_split(
+            split=DatasetSplit.TRAIN, world_graphs=[command_world], episode_count=20
         )
-        if episode.conversation.exchanges
+        if episode.conversation.queries
+        and len(episode.drawn_instruction.plans) == request.param
     )
 
 
@@ -58,10 +66,17 @@ def test_rollout_of_the_oracle_turns_is_the_oracle_conversation(
     episode: TaskBundle, runner: ConversationRolloutRunner
 ) -> None:
     """
-    A model that writes the turns of the oracle plays the oracle conversation, gets the
-    reward the scorer gives that conversation, and only its turns are its own.
+    A model that writes the turns of the oracle, wrong ones included, plays the oracle
+    conversation, gets the reward the scorer gives that conversation, and only its turns
+    are its own.
     """
-    conversation = episode.conversation
+    conversation = replace(
+        episode.conversation,
+        exchanges=tuple(
+            replace(exchange, is_mistake=False)
+            for exchange in episode.conversation.exchanges
+        ),
+    )
     turns = [exchange.turn.render_text() for exchange in conversation.exchanges]
     turns.append(conversation.plan_turn.render_text())
     tokenizer = CharacterTokenizer()
@@ -162,5 +177,7 @@ def test_model_that_only_plans_starts_after_the_queries_of_the_oracle(
         episode=episode, conversation=conversation
     )
     assert asking.conversation == QueryTurnLimitReached(
-        query_turn_count=len(conversation.exchanges)
+        query_turn_count=QueryExchange.count_query_turns(
+            exchanges=conversation.exchanges
+        )
     )

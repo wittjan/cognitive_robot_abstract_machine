@@ -26,6 +26,7 @@ from cramspeech.planning_core.plan_language import (
     InstructionPlan,
     PlanStep,
 )
+from cramspeech.planning_core.plan_response import PlanResponse, PlanResult
 from cramspeech.planning_core.world import WorldSnapshot
 
 
@@ -361,12 +362,12 @@ class QueryTurn(AssistantTurn):
 @dataclass(frozen=True, kw_only=True)
 class PlanTurn(AssistantTurn):
     """
-    The last turn, which gives the plan for the instruction.
+    A turn that gives the plan for what the instruction still asks for.
     """
 
     plan: InstructionPlan
     """
-    The plan the model settled on.
+    The plan.
     """
 
     def render_body(self) -> str:
@@ -387,7 +388,32 @@ class PlanTurn(AssistantTurn):
 
 # %% conversations
 @dataclass(frozen=True, kw_only=True)
-class QueryExchange:
+class Exchange(ABC):
+    """
+    A turn of the model and what comes back to it.
+    """
+
+    turn: AssistantTurn
+    """
+    What the model wrote.
+    """
+
+    is_mistake: bool = False
+    """
+    Whether the turn is wrong on purpose, so that the model sees it and the answer but
+    does not learn to write it.
+    """
+
+    @property
+    @abstractmethod
+    def response_texts(self) -> tuple[str, ...]:
+        """
+        The text of every answer to the turn, in order.
+        """
+
+
+@dataclass(frozen=True, kw_only=True)
+class QueryExchange(Exchange):
     """
     A turn of tool calls and the answers that come back to it.
     """
@@ -402,11 +428,38 @@ class QueryExchange:
     The text of the answer to each call, in the order of the calls.
     """
 
-    is_mistake: bool = False
+    @property
+    def response_texts(self) -> tuple[str, ...]:
+        return self.responses
+
+    @staticmethod
+    def count_query_turns(*, exchanges: Sequence[Exchange]) -> int:
+        """
+        :param exchanges: Turns of a conversation.
+        :return: How many of them call the world query tool.
+        """
+        return sum(isinstance(exchange, QueryExchange) for exchange in exchanges)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanExchange(Exchange):
     """
-    Whether the queries were wrong on purpose, so that the model sees them and their
-    answers but does not learn to write them.
+    A plan that did not finish the instruction, and why.
     """
+
+    turn: PlanTurn
+    """
+    The plan of the model.
+    """
+
+    response: PlanResponse
+    """
+    How the plan ended.
+    """
+
+    @property
+    def response_texts(self) -> tuple[str, ...]:
+        return (self.response.to_text(),)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -426,9 +479,10 @@ class PlanningConversation:
     The room or place the robot stands at when the instruction is given.
     """
 
-    exchanges: tuple[QueryExchange, ...]
+    exchanges: tuple[Exchange, ...]
     """
-    The queries and their answers, in order.
+    The queries and the plans that did not finish the instruction, each with its answer,
+    in order.
     """
 
     plan_turn: PlanTurn
@@ -445,8 +499,23 @@ class PlanningConversation:
         return tuple(
             query
             for exchange in self.exchanges
-            if not exchange.is_mistake
+            if isinstance(exchange, QueryExchange) and not exchange.is_mistake
             for query in exchange.turn.queries
+        )
+
+    @property
+    def run_plans(self) -> tuple[InstructionPlan, ...]:
+        """
+        The plans the robot runs, in order, without those a check refused.
+        """
+        return (
+            *(
+                exchange.turn.plan
+                for exchange in self.exchanges
+                if isinstance(exchange, PlanExchange)
+                and exchange.response.result is not PlanResult.NOT_POSSIBLE
+            ),
+            self.plan_turn.plan,
         )
 
 
@@ -467,6 +536,23 @@ class InstructionPlanner(ABC):
         :param snapshot: The world when the instruction is given.
         :return: The queries, their answers and the plan, or why a turn is no tool call
             and no plan.
+        """
+
+    @abstractmethod
+    def continue_conversation(
+        self,
+        *,
+        conversation: PlanningConversation,
+        response: PlanResponse,
+        snapshot: WorldSnapshot,
+    ) -> PlanningConversation | PlanLanguageError:
+        """
+        :param conversation: The conversation up to a plan that did not finish the
+            instruction.
+        :param response: Why it did not.
+        :param snapshot: The world after the plan stopped.
+        :return: The conversation with the answer, further queries and the next plan, or
+            why a turn is no tool call and no plan.
         """
 
 
@@ -560,12 +646,12 @@ class MultiTurnChatFormatter:
         *,
         instruction: str,
         robot_location: str,
-        exchanges: tuple[QueryExchange, ...],
+        exchanges: tuple[Exchange, ...],
     ) -> str:
         """
         :param instruction: What the operator says.
         :param robot_location: The room or place the robot stands at.
-        :param exchanges: The queries so far and their answers.
+        :param exchanges: The turns so far and their answers.
         :return: Every message so far, each closed by its end tag and a line feed, and
             the opening of the next assistant turn.
         """
@@ -614,15 +700,15 @@ class MultiTurnChatFormatter:
         *,
         instruction: str,
         robot_location: str,
-        exchanges: tuple[QueryExchange, ...],
+        exchanges: tuple[Exchange, ...],
     ) -> list[ChatMessage]:
         """
         :param instruction: What the operator says.
         :param robot_location: The room or place the robot stands at.
-        :param exchanges: The queries so far and their answers.
+        :param exchanges: The turns so far and their answers.
         :return: The system message with the planning prompt, the user message that
-            names where the robot stands and the instruction, then each turn of
-            queries and one user message with the answers to its calls.
+            names where the robot stands and the instruction, then each turn and one
+            user message with the answers to it.
         """
         messages = [
             ChatMessage(role=ChatRole.SYSTEM, text=self.planning_prompt),
@@ -647,7 +733,7 @@ class MultiTurnChatFormatter:
                     text="\n".join(
                         f"{ChatMarkup.TOOL_RESPONSE_START}\n{response}\n"
                         f"{ChatMarkup.TOOL_RESPONSE_END}"
-                        for response in exchange.responses
+                        for response in exchange.response_texts
                     ),
                 )
             )

@@ -281,3 +281,8 @@ class WorldSnapshot:
     """
     The identifiers of the places that stand open.
     """
+
+    searched_containers: frozenset[str] = frozenset()
+    """
+    The identifiers of the closed places the robot has already looked into.
+    """

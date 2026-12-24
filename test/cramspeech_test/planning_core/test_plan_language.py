@@ -14,6 +14,7 @@ from cramspeech.planning_core.exceptions import (
 )
 from cramspeech.planning_core.plan_language import (
     AnswerQuestionStep,
+    AskStep,
     CloseStep,
     CommandPlan,
     CountObjectsStep,
@@ -72,6 +73,9 @@ def steps_by_line() -> dict[str, PlanStep]:
         'say(text="Do you like tea?")': SayStep(text="Do you like tea?"),
         'say(text="<not_found>")': SayStep(text=SayToken.NOT_FOUND),
         'say(text="<cannot_do>")': SayStep(text=SayToken.CANNOT_DO),
+        'ask(person="operator", text="Where is the cup?")': AskStep(
+            person=PersonName.OPERATOR, text="Where is the cup?"
+        ),
         'answer_question(person="alice")': AnswerQuestionStep(person="alice"),
         'follow(person="alice")': FollowStep(person="alice"),
         'follow(person="alice", destination="kitchen_1")': FollowStep(

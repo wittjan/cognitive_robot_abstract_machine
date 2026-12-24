@@ -14,6 +14,8 @@ from typing_extensions import Sequence
 
 from cramspeech.plan_dataset.command_binder import DrawnInstruction
 from cramspeech.planning_core.conversation import (
+    Exchange,
+    PlanExchange,
     PlanningConversation,
     PlanTurn,
     QueryExchange,
@@ -21,6 +23,7 @@ from cramspeech.planning_core.conversation import (
 )
 from cramspeech.planning_core.eql import EqlQuery, QueryVariable, WorldQueryEngine
 from cramspeech.planning_core.plan_language import (
+    InstructionPlan,
     PlanKeyword,
     PlanStep,
 )
@@ -249,16 +252,80 @@ class OracleTrajectoryBuilder:
             snapshot=state.to_believed_snapshot(world_graph=self.world_graph)
         )
         engine.revealed_location_identifiers.discard(state.robot_location)
-        sentence = drawn_instruction.sentence.casefold()
-        mentioned = self.look_up_mentions(drawn_instruction=drawn_instruction)
-        planned = self.look_up_plan_locations(drawn_instruction=drawn_instruction)
+        random_number_generator = Random(drawn_instruction.sentence)
+        plan = drawn_instruction.plan
+        exchanges: list[Exchange] = self.look_up(
+            engine=engine,
+            mentioned=self.look_up_mentions(drawn_instruction=drawn_instruction),
+            planned=self.look_up_plan_locations(
+                plan=plan, robot_location=state.robot_location
+            ),
+            sentence=drawn_instruction.sentence,
+            read_texts=[state.robot_location],
+            random_number_generator=random_number_generator,
+        )
+        for follow_up in drawn_instruction.follow_ups:
+            exchanges.append(
+                PlanExchange(turn=PlanTurn(plan=plan), response=follow_up.response)
+            )
+            plan = follow_up.plan
+            read_texts = [
+                state.robot_location,
+                *(text for exchange in exchanges for text in exchange.response_texts),
+            ]
+            exchanges += self.look_up(
+                engine=WorldQueryEngine.from_snapshot(
+                    snapshot=follow_up.state.to_believed_snapshot(
+                        world_graph=self.world_graph
+                    ),
+                    read_texts=read_texts,
+                ),
+                mentioned=[],
+                planned=self.look_up_plan_locations(
+                    plan=plan,
+                    robot_location=follow_up.state.robot_location,
+                    object_names=sorted(
+                        self.mentioned_objects(drawn_instruction=drawn_instruction)
+                    ),
+                ),
+                sentence=drawn_instruction.sentence,
+                read_texts=read_texts,
+                random_number_generator=random_number_generator,
+            )
+        return PlanningConversation(
+            instruction=drawn_instruction.sentence,
+            robot_location=state.robot_location,
+            exchanges=tuple(exchanges),
+            plan_turn=PlanTurn(plan=plan),
+        )
+
+    def look_up(
+        self,
+        *,
+        engine: WorldQueryEngine,
+        mentioned: Sequence[Lookup],
+        planned: Sequence[Lookup],
+        sentence: str,
+        read_texts: Sequence[str],
+        random_number_generator: Random,
+    ) -> list[QueryExchange]:
+        """
+        :param engine: The query tool at the moment of the next plan.
+        :param mentioned: What to find out about the words of the instruction.
+        :param planned: What to find out then for the plan.
+        :param sentence: The instruction.
+        :param read_texts: What else the model has read so far.
+        :param random_number_generator: Chooses the lookup that goes wrong and how, if
+            the strategy wants one.
+        :return: The turns of queries before the plan.
+        """
         exchanges: list[QueryExchange] = []
         asked: list[CandidateQuery] = []
         while True:
             text = "\n".join(
                 [
-                    drawn_instruction.sentence,
-                    state.robot_location,
+                    sentence,
+                    *read_texts,
                     *(
                         response
                         for exchange in exchanges
@@ -267,7 +334,7 @@ class OracleTrajectoryBuilder:
                 ]
             ).casefold()
             candidates = self.choose_candidates(
-                lookups=mentioned, engine=engine, asked=asked, text=sentence
+                lookups=mentioned, engine=engine, asked=asked, text=sentence.casefold()
             ) or self.choose_candidates(
                 lookups=planned, engine=engine, asked=asked, text=text
             )
@@ -283,19 +350,14 @@ class OracleTrajectoryBuilder:
                     ),
                 )
             )
-        if self.strategy is QueryStrategy.RECOVERING:
-            exchanges = self.insert_mistake(
+        if mentioned and self.strategy is QueryStrategy.RECOVERING:
+            return self.insert_mistake(
                 exchanges=exchanges,
                 asked=asked,
                 engine=engine,
-                random_number_generator=Random(drawn_instruction.sentence),
+                random_number_generator=random_number_generator,
             )
-        return PlanningConversation(
-            instruction=drawn_instruction.sentence,
-            robot_location=state.robot_location,
-            exchanges=tuple(exchanges),
-            plan_turn=PlanTurn(plan=drawn_instruction.plan),
-        )
+        return exchanges
 
     # %% what to find out
     def look_up_mentions(self, *, drawn_instruction: DrawnInstruction) -> list[Lookup]:
@@ -307,7 +369,7 @@ class OracleTrajectoryBuilder:
         """
         sentence = drawn_instruction.sentence.casefold()
         mentions = drawn_instruction.command_mentions
-        object_names = set().union(*(mention.object_names for mention in mentions))
+        object_names = self.mentioned_objects(drawn_instruction=drawn_instruction)
         locations = set().union(*(mention.location_identifiers for mention in mentions))
         lookups = [
             *(self.ask_for_object(word=word) for word in sorted(object_names)),
@@ -320,21 +382,46 @@ class OracleTrajectoryBuilder:
             ),
         )
 
+    @staticmethod
+    def mentioned_objects(*, drawn_instruction: DrawnInstruction) -> frozenset[str]:
+        """
+        :param drawn_instruction: An instruction about the world.
+        :return: The words for objects in the sentence.
+        """
+        return frozenset().union(
+            *(mention.object_names for mention in drawn_instruction.command_mentions)
+        )
+
     def look_up_plan_locations(
-        self, *, drawn_instruction: DrawnInstruction
+        self,
+        *,
+        plan: InstructionPlan,
+        robot_location: str,
+        object_names: Sequence[str] = (),
     ) -> list[Lookup]:
         """
-        :param drawn_instruction: An instruction about the world, with its plan.
+        :param plan: The next plan.
+        :param robot_location: Where the robot stands before it.
+        :param object_names: The objects to ask for again, whose answer may name the
+            location.
         :return: The lookup of each location the plan names, in its order, without the
             one the robot stands at unless it opens.
         """
-        robot_location = drawn_instruction.state.robot_location
-        return [
+        object_queries = tuple(
+            candidate
+            for word in object_names
+            for candidate in self.ask_for_object(word=word).candidates
+        )
+        lookups = [
             self.locate(location=location)
-            for command_plan in drawn_instruction.plan.commands
+            for command_plan in plan.commands
             for step in command_plan.steps
             for location in self.location_identifiers(step=step)
             if location != robot_location or self.is_openable(location=location)
+        ]
+        return [
+            replace(lookup, candidates=(*object_queries, *lookup.candidates))
+            for lookup in lookups
         ]
 
     @staticmethod
@@ -540,7 +627,7 @@ class OracleTrajectoryBuilder:
             for index, candidate in enumerate(asked)
             for mistake in candidate.mistakes()
             if mistake.query.is_well_formed
-            and not engine.answer_query(query=mistake.query).location_identifiers
+            and not engine.answer_query(query=mistake.query).has_matches
         ]
         if not mistakes:
             return exchanges

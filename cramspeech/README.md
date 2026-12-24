@@ -216,7 +216,7 @@ conversation = plan_model.plan_instruction(
 if isinstance(conversation, PlanLanguageError):  # a turn was cut off
     raise conversation
 for exchange in conversation.exchanges:          # what the model looked up
-    print(exchange.turn.queries, exchange.responses)
+    print(exchange.turn.render_text(), exchange.response_texts)
 print(conversation.plan_turn.plan.to_python_text())
 ```
 
@@ -227,8 +227,14 @@ print(conversation.plan_turn.plan.to_python_text())
 - An answer is a JSON object in one line, such as
   `{"rooms": [{"name": "kitchen_1", "places": [{"name": "fridge_1", "open": false}]}]}`. `rooms` is
   empty if nothing matches, `more_matches` counts what is left out, and an answer about objects
-  names what the robot holds in `holding`. A model trained on the earlier text answers has to be
+  names what the robot holds in `holding`. An answer without the object names the closed places the
+  robot has not looked into yet in `not_looked_in`. A model trained on the earlier text answers has to be
   trained again.
+- If a plan does not finish the instruction, `plan_model.continue_conversation(conversation=...,
+  response=..., snapshot=...)` gives the model the reason as a `PlanResponse` and returns the
+  conversation with the next plan. The model reads `not_possible` (a check refused the plan),
+  `failed` (a step failed) or `answered` (what the person said to an `ask` step, with which a plan
+  ends), the last two with where the robot stands `now`.
 - Each turn is held by a grammar to calls of the world query tool or a plan in the plan
   language. A plan names only the robot location and the rooms, places and objects an answer
   showed, and may name any object by its word.
@@ -280,6 +286,11 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
 - The queries first ask for every object, room and place the instruction names, in its order and
   whether or not the map is right, since a model cannot know that before it has asked. Then they
   ask for what else the plan needs. No conversation has more than 8 turns of queries.
+- The robot looks for an object that is not on the map itself, in at most three places with one
+  plan each, and then asks the operator. `search_rules` in `plan_dataset/resources/commands.yaml`
+  says which furniture is worth a look. It also asks which of several objects *the* object is, and
+  where to put something away. If the operator does not know either, it says that it did not find
+  the object.
 - A plan goes to the operator before it hands over or says anything to them, since nothing tells
   the model where they are.
 - Each episode has one of four query strategies: one query per turn, all lookups the instruction
@@ -293,7 +304,8 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
 ## Evaluation
 
 `InteractiveEpisodeEvaluator` lets a planner plan the episodes of a split with the world query
-tool and runs each plan on the truth of its world. `GeneralQuestionSuite` asks 30 questions
+tool, runs each plan on the truth of its world and lets the planner go on after a plan that failed
+or asked something. `GeneralQuestionSuite` asks 30 questions
 without the planning header, to show whether training made the model forget what it knew:
 
 ```python

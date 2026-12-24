@@ -20,7 +20,9 @@ from cramspeech.plan_dataset.trajectories import (
 )
 from cramspeech.planning_core.conversation import (
     MultiTurnChatFormatter,
+    PlanExchange,
     PlanningConversation,
+    QueryExchange,
 )
 from cramspeech.planning_core.eql import AnswerKey, EqlQuery
 from cramspeech.planning_core.world import (
@@ -164,8 +166,8 @@ def test_each_strategy_asks_its_queries(
 
     assert turns_of(conversation=conversation) == expected_turns
     assert all(
-        [json.loads(response) for response in exchange.responses]
-        == [{AnswerKey.ROOMS: []}]
+        [json.loads(response)[AnswerKey.ROOMS] for response in exchange.responses]
+        == [[]]
         for exchange in conversation.exchanges
         if exchange.is_mistake
     )
@@ -451,7 +453,10 @@ def test_every_query_word_of_every_drawn_episode_was_read_before(
             for exchange in conversation.exchanges:
                 if exchange.is_mistake:
                     continue
-                for query in exchange.turn.queries:
+                queries = (
+                    exchange.turn.queries if isinstance(exchange, QueryExchange) else ()
+                )
+                for query in queries:
                     for word in re.findall(r"'([^']*)'", query.eql):
                         asked_word_count += 1
                         assert (
@@ -459,9 +464,34 @@ def test_every_query_word_of_every_drawn_episode_was_read_before(
                             or word.casefold() in text
                             or ensure_plural(word).casefold() in text
                         ), (strategy, conversation.instruction, query.eql)
-                text += "\n" + "\n".join(exchange.responses).casefold()
+                text += "\n" + "\n".join(exchange.response_texts).casefold()
         if episode.query_strategy is not QueryStrategy.ONE_BY_ONE:
             assert episode.conversation != OracleTrajectoryBuilder(
                 world_graph=episode.world_graph
             ).build_conversation(drawn_instruction=episode.drawn_instruction)
     assert asked_word_count > 0
+
+
+# %% several plans
+def test_each_later_plan_follows_the_answer_to_the_one_before(
+    catalog: CommandCatalog, command_world: WorldGraph
+) -> None:
+    """
+    The conversation runs the plans of the instruction in order, each but the last with
+    the answer after which the next one goes on.
+    """
+    episodes = EpisodeGenerator(
+        catalog=catalog, seed=0, episodes_per_world=20, maximum_draws_per_world=60
+    ).generate_split(
+        split=DatasetSplit.TRAIN, world_graphs=[command_world], episode_count=20
+    )
+
+    assert any(episode.drawn_instruction.follow_ups for episode in episodes)
+    for episode in episodes:
+        instruction, conversation = episode.drawn_instruction, episode.conversation
+        assert conversation.run_plans == instruction.plans
+        assert [
+            exchange.response
+            for exchange in conversation.exchanges
+            if isinstance(exchange, PlanExchange) and not exchange.is_mistake
+        ] == [follow_up.response for follow_up in instruction.follow_ups]

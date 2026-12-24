@@ -34,7 +34,9 @@ from cramspeech.plan_dataset.simulation import (
 )
 from cramspeech.planning_core.exceptions import PlanLanguageError
 from cramspeech.planning_core.plan_language import (
+    AskStep,
     CommandPlan,
+    FindObjectStep,
     InstructionPlan,
     ObjectSuperlative,
     PersonFeature,
@@ -42,6 +44,12 @@ from cramspeech.planning_core.plan_language import (
     PlanAction,
     PlanStep,
     SayToken,
+)
+from cramspeech.planning_core.plan_response import (
+    PlanReason,
+    PlanResponse,
+    PlanResult,
+    RobotSituation,
 )
 from cramspeech.planning_core.world import (
     ObjectNode,
@@ -328,6 +336,21 @@ class QuestionAnsweredGoal(PeopleGoal):
 
 
 @dataclass(frozen=True, kw_only=True)
+class QuestionAskedGoal(GoalAtom):
+    """
+    The robot asked the operator a question, whose answer the next plan needs.
+    """
+
+    question: str
+    """
+    The question.
+    """
+
+    def is_reached(self, *, state: SymbolicState) -> bool:
+        return self.question in state.asked_questions
+
+
+@dataclass(frozen=True, kw_only=True)
 class PersonEscortedGoal(PeopleGoal):
     """
     The robot followed or guided one of the people.
@@ -497,6 +520,23 @@ class CommandGoal(NestedTupleJSONSerializer):
     """
     What a planner may name in the steps of this command.
     """
+
+    earlier_attempts: tuple[CommandGoal, ...] = ()
+    """
+    What the robot tries first, in order, because it does not know enough yet: to reach
+    the goal where the object turns out not to be, or to ask the operator.
+    """
+
+    @property
+    def asks_question(self) -> bool:
+        """
+        Whether the goal is only to ask the operator, so that a plan ends with it.
+        """
+        return any(
+            isinstance(atom, QuestionAskedGoal)
+            for stage in self.stages
+            for atom in stage
+        )
 
     @classproperty
     def maximum_stage_count(cls) -> int:
@@ -740,15 +780,60 @@ class CompletedPlan(VerificationReport):
 
 
 @dataclass(kw_only=True)
-class PlanVerifier:
+class PlanExecution:
     """
-    Runs plan texts on the truth of a world and checks them against goals.
+    Runs the plans of one instruction on the truth of a world, one after another, each
+    going on where the one before stopped.
     """
 
     world_graph: WorldGraph
     """
     The world the plans run in.
     """
+
+    goal: InstructionGoal
+    """
+    What the instruction asks for.
+    """
+
+    state: SymbolicState
+    """
+    The present moment, first the one before the first plan.
+    """
+
+    operator_answer: str = ""
+    """
+    What the operator says to a question.
+    """
+
+    finished_states: list[tuple[SymbolicState, ...]] = field(default_factory=list)
+    """
+    For each command that ran to its end, in order, the moment before its first step and
+    the moment after each step.
+    """
+
+    unfinished_states: tuple[SymbolicState, ...] = ()
+    """
+    The same moments of the command at which the last plan stopped.
+    """
+
+    failed_step: FailedStep | None = None
+    """
+    The step at which the last plan failed, or none if it did not fail.
+    """
+
+    step_count: int = 0
+    """
+    How many steps ran so far.
+    """
+
+    initially_open_containers: frozenset[str] = field(init=False)
+    """
+    The containers that stood open before the first plan.
+    """
+
+    def __post_init__(self) -> None:
+        self.initially_open_containers = self.state.open_containers
 
     @cached_property
     def engine(self) -> ActionTransitionEngine:
@@ -759,46 +844,155 @@ class PlanVerifier:
             world_graph=self.world_graph, oracle=TruthOracle()
         )
 
-    def replay_commands(
-        self,
-        *,
-        plan: InstructionPlan,
-        goal: InstructionGoal,
-        state: SymbolicState,
-        allowed_identifiers: frozenset[str],
-    ) -> tuple[tuple[SymbolicState, ...], ...] | FailedStep:
+    @property
+    def left_open_containers(self) -> frozenset[str]:
         """
-        :param plan: The plan to run.
-        :param goal: What the instruction asks for.
-        :param state: The moment before the first step.
+        The containers the unfinished command opened.
+        """
+        if not self.unfinished_states:
+            return frozenset()
+        return self.state.open_containers - self.unfinished_states[0].open_containers
+
+    def run_plan(
+        self, *, plan: InstructionPlan, allowed_identifiers: frozenset[str]
+    ) -> PlanResponse:
+        """
+        :param plan: The plan to run, whose first command goes on with the unfinished one.
         :param allowed_identifiers: The identifiers the plan may name, the operator
             included.
-        :return: For each command the moment before its first step and the moment after
-            each step, or the first step that cannot run.
+        :return: Whether every step ran, or the step that failed, or the answer to the
+            question at which the plan stopped.
         """
-        command_states = []
+        self.failed_step = None
         step_index = 0
         for command in plan.commands:
-            states = [command_states[-1][-1] if command_states else state]
+            self.unfinished_states = self.unfinished_states or (self.state,)
             for step in command.steps:
                 outcome = self.engine.apply_step(
-                    state=states[-1],
-                    step=step,
-                    allowed_identifiers=allowed_identifiers,
+                    state=self.state, step=step, allowed_identifiers=allowed_identifiers
                 )
                 if isinstance(outcome, FailureKind):
-                    return FailedStep(
+                    self.failed_step = FailedStep(
                         step_index=step_index,
                         failure=outcome,
-                        reached_command_share=goal.count_reached_commands(
-                            command_states=command_states
+                        reached_command_share=self.goal.count_reached_commands(
+                            command_states=self.finished_states
                         )
-                        / len(goal.commands),
+                        / len(self.goal.commands),
                     )
-                states.append(outcome)
+                    response = self.describe_failure(step=step)
+                    self.learn_from_failure(step=step)
+                    return response
+                self.state = replace(
+                    outcome,
+                    searched_containers=outcome.searched_containers
+                    | outcome.open_containers,
+                )
+                self.unfinished_states = (*self.unfinished_states, self.state)
+                self.step_count += 1
                 step_index += 1
-            command_states.append(tuple(states))
-        return tuple(command_states)
+                if isinstance(step, AskStep):
+                    return PlanResponse(
+                        result=PlanResult.ANSWERED,
+                        step=step_index,
+                        situation=self.situation,
+                        answer=self.operator_answer,
+                    )
+            self.finished_states.append(self.unfinished_states)
+            self.unfinished_states = ()
+        return PlanResponse(result=PlanResult.DONE)
+
+    def describe_failure(self, *, step: PlanStep) -> PlanResponse:
+        """
+        :param step: The step that failed.
+        :return: The answer to the plan of the step.
+        """
+        state = self.state
+        return PlanResponse(
+            result=PlanResult.FAILED,
+            step=self.failed_step.step_index + 1,
+            reasons=(
+                PlanReason(
+                    code=self.failed_step.failure,
+                    about=self.failed_step.failure.find_subject(state=state, step=step),
+                ),
+            ),
+            situation=self.situation,
+        )
+
+    @property
+    def situation(self) -> RobotSituation:
+        """
+        Where the last plan left the robot.
+        """
+        held = self.state.held_object_identifier
+        return RobotSituation(
+            robot_location=self.state.robot_location,
+            held_objects=() if held is None else (held,),
+            open_containers=tuple(sorted(self.state.open_containers)),
+        )
+
+    def learn_from_failure(self, *, step: PlanStep) -> None:
+        """
+        Puts what the open containers hold on the map, and takes off what the robot
+        looked for in vain where it stands.
+
+        :param step: The step that failed.
+        """
+        missing_objects = (
+            {
+                self.state.believed_object_places[item.identifier]
+                for item in ActionTransitionEngine(
+                    world_graph=self.world_graph, oracle=BeliefOracle()
+                ).perceive_objects(state=self.state, words=step.item_name)
+            }
+            if isinstance(step, FindObjectStep)
+            else set()
+        )
+        self.state = replace(
+            self.state,
+            believed_object_locations=self.state.believed_object_locations
+            - missing_objects
+            | {
+                location
+                for location in self.state.object_locations
+                if location.is_enclosed and self.state.is_reachable(location=location)
+            },
+        )
+
+    def report(self) -> VerificationReport:
+        """
+        :return: The step at which the last plan failed, or the containers all plans left
+            open without being asked to, or how many command goals they reached.
+        """
+        if self.failed_step is not None:
+            return self.failed_step
+        left_open = (
+            self.state.open_containers
+            - self.initially_open_containers
+            - self.goal.kept_open_container_identifiers
+        )
+        if left_open:
+            return ContainersLeftOpen(container_identifiers=left_open)
+        return CompletedPlan(
+            step_count=self.step_count,
+            reached_command_count=self.goal.count_reached_commands(
+                command_states=self.finished_states
+            ),
+            command_count=len(self.goal.commands),
+        )
+
+
+@dataclass(kw_only=True)
+class PlanVerifier:
+    """
+    Runs plan texts on the truth of a world and checks them against goals.
+    """
+
+    world_graph: WorldGraph
+    """
+    The world the plans run in.
+    """
 
     def verify_plan(
         self,
@@ -820,25 +1014,9 @@ class PlanVerifier:
         plan = InstructionPlan.read_python_text(text=plan_text)
         if isinstance(plan, PlanLanguageError):
             return UnreadablePlan(error=plan)
-        command_states = self.replay_commands(
-            plan=plan, goal=goal, state=state, allowed_identifiers=allowed_identifiers
-        )
-        if isinstance(command_states, FailedStep):
-            return command_states
-        left_open = (
-            command_states[-1][-1].open_containers
-            - state.open_containers
-            - goal.kept_open_container_identifiers
-        )
-        if left_open:
-            return ContainersLeftOpen(container_identifiers=left_open)
-        return CompletedPlan(
-            step_count=len(plan.steps),
-            reached_command_count=goal.count_reached_commands(
-                command_states=command_states
-            ),
-            command_count=len(goal.commands),
-        )
+        execution = PlanExecution(world_graph=self.world_graph, goal=goal, state=state)
+        execution.run_plan(plan=plan, allowed_identifiers=allowed_identifiers)
+        return execution.report()
 
 
 # %% search
@@ -942,6 +1120,11 @@ class CommandSearch:
     The containers the instruction asks to stand open at the end.
     """
 
+    left_open_identifiers: frozenset[str] = frozenset()
+    """
+    The containers an earlier plan opened for the command and left open when it stopped.
+    """
+
     maximum_expanded_states: int
     """
     How many nodes the search expands before it gives up.
@@ -950,9 +1133,13 @@ class CommandSearch:
     @cached_property
     def location_identifiers(self) -> tuple[str, ...]:
         """
-        The locations the command mentions, in a fixed order.
+        The locations the command mentions and the containers to close, in a fixed order.
         """
-        return tuple(sorted(self.goal.vocabulary.location_identifiers))
+        return tuple(
+            sorted(
+                self.goal.vocabulary.location_identifiers | self.left_open_identifiers
+            )
+        )
 
     @cached_property
     def object_names(self) -> tuple[str, ...]:
@@ -1019,6 +1206,17 @@ class CommandSearch:
         plan never moves or addresses a person for a shortcut.
         """
         return tuple(atom for stage in self.goal.stages for atom in stage)
+
+    @cached_property
+    def questions(self) -> tuple[str, ...]:
+        """
+        The questions the command asks the operator.
+        """
+        return tuple(
+            atom.question
+            for atom in self.goal_atoms
+            if isinstance(atom, QuestionAskedGoal)
+        )
 
     def escort_goals(self, *, action: PlanAction) -> tuple[PersonEscortedGoal, ...]:
         """
@@ -1101,7 +1299,7 @@ class CommandSearch:
         """
         return (
             state.open_containers
-            - self.start_state.open_containers
+            - (self.start_state.open_containers - self.left_open_identifiers)
             - self.kept_open_identifiers
         )
 
@@ -1202,6 +1400,45 @@ class CommandSearch:
         return None
 
 
+@dataclass(frozen=True, kw_only=True)
+class FollowUpPlan:
+    """
+    The plan that goes on where an earlier one stopped.
+    """
+
+    response: PlanResponse
+    """
+    How the earlier plan ended.
+    """
+
+    state: SymbolicState
+    """
+    The moment in which the earlier plan ended.
+    """
+
+    plan: InstructionPlan
+    """
+    The plan for what the instruction still asks for.
+    """
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanSequence:
+    """
+    The plans that together reach the goal of an instruction.
+    """
+
+    first_plan: InstructionPlan
+    """
+    The plan the robot starts with.
+    """
+
+    follow_ups: tuple[FollowUpPlan, ...] = ()
+    """
+    The plans after it, in order.
+    """
+
+
 @dataclass(kw_only=True)
 class AStarPlanner:
     """
@@ -1225,6 +1462,7 @@ class AStarPlanner:
         goal: InstructionGoal,
         state: SymbolicState,
         allowed_identifiers: frozenset[str],
+        left_open_identifiers: frozenset[str] = frozenset(),
     ) -> InstructionPlan | None:
         """
         :param goal: What the instruction asks for.
@@ -1232,13 +1470,15 @@ class AStarPlanner:
             used.
         :param allowed_identifiers: The identifiers the plan may name, the operator
             included.
+        :param left_open_identifiers: The containers the first command has to close
+            because an earlier plan left them open.
         :return: The shortest plan of each command, each starting where the one before
             ended, or none if some command has no plan within the limit.
         """
         current = state
         assumed_objects: tuple[ObjectNode, ...] = ()
         command_plans = []
-        for command in goal.commands:
+        for index, command in enumerate(goal.commands):
             assumed_objects = (*assumed_objects, *command.assumed_objects)
             result = CommandSearch(
                 goal=command.without_hidden_people(),
@@ -1252,6 +1492,7 @@ class AStarPlanner:
                 start_state=command.add_assumptions(state=current),
                 allowed_identifiers=allowed_identifiers,
                 kept_open_identifiers=goal.kept_open_container_identifiers,
+                left_open_identifiers=(frozenset() if index else left_open_identifiers),
                 maximum_expanded_states=self.maximum_expanded_states,
             ).find_plan()
             if result is None:
@@ -1259,3 +1500,81 @@ class AStarPlanner:
             command_plans.append(result.plan)
             current = result.final_state
         return InstructionPlan(commands=tuple(command_plans))
+
+    def plan_until_done(
+        self,
+        *,
+        goal: InstructionGoal,
+        state: SymbolicState,
+        allowed_identifiers: frozenset[str],
+        operator_answer: str,
+    ) -> PlanSequence | None:
+        """
+        :param goal: What the instruction asks for.
+        :param state: The moment before the first step.
+        :param allowed_identifiers: The identifiers the plans may name, the operator
+            included.
+        :param operator_answer: What the operator says to a question.
+        :return: The plan of the first attempt of every command, then after each attempt
+            that failed or asked the plan for the next one, or none if some attempt has
+            no plan or the truth does not accept the last plan.
+        """
+        execution = PlanExecution(
+            world_graph=self.world_graph,
+            goal=goal,
+            state=state,
+            operator_answer=operator_answer,
+        )
+        pending_attempts = [
+            [*command.earlier_attempts, command] for command in goal.commands
+        ]
+        first_plan: InstructionPlan | None = None
+        follow_ups: list[FollowUpPlan] = []
+        response = PlanResponse(result=PlanResult.POSSIBLE)
+        while response.result is not PlanResult.DONE:
+            finished_count = len(goal.commands) - len(pending_attempts)
+            newly_finished_count = len(execution.finished_states) - finished_count
+            pending_attempts = pending_attempts[newly_finished_count:]
+            if first_plan is not None:
+                pending_attempts[0].pop(0)
+            if not pending_attempts[0]:
+                return None
+            plan = self.plan_instruction(
+                goal=InstructionGoal(
+                    commands=self.commands_until_question(
+                        commands=[attempts[0] for attempts in pending_attempts]
+                    )
+                ),
+                state=execution.state,
+                allowed_identifiers=allowed_identifiers,
+                left_open_identifiers=execution.left_open_containers,
+            )
+            if plan is None:
+                return None
+            if first_plan is None:
+                first_plan = plan
+            else:
+                follow_ups.append(
+                    FollowUpPlan(response=response, state=execution.state, plan=plan)
+                )
+            response = execution.run_plan(
+                plan=plan, allowed_identifiers=allowed_identifiers
+            )
+        report = execution.report()
+        if not isinstance(report, CompletedPlan) or not report.is_goal_reached:
+            return None
+        return PlanSequence(first_plan=first_plan, follow_ups=tuple(follow_ups))
+
+    @staticmethod
+    def commands_until_question(
+        *, commands: Sequence[CommandGoal]
+    ) -> tuple[CommandGoal, ...]:
+        """
+        :param commands: The goals of the commands that are left, in order.
+        :return: Those up to the first that only asks the operator, since a plan ends
+            there.
+        """
+        for index, command in enumerate(commands):
+            if command.asks_question:
+                return tuple(commands[: index + 1])
+        return tuple(commands)

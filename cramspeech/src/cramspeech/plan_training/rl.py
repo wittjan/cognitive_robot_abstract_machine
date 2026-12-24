@@ -110,7 +110,7 @@ class ReinforcementConfiguration(TrainingConfiguration):
     The episodes of one optimizer step.
     """
 
-    maximum_completion_token_count: int = 256
+    maximum_completion_token_count: int = 512
     """
     The most tokens the model writes in one turn.
     """

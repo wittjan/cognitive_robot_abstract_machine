@@ -288,6 +288,11 @@ class AnswerKey(StrEnum):
     Whether a place that opens stands open.
     """
 
+    NOT_LOOKED_IN = "not_looked_in"
+    """
+    The closed places that may hold an item nothing matches.
+    """
+
     HOLDING = "holding"
     """
     The identifiers of what the robot holds.
@@ -326,6 +331,11 @@ class WorldQueryResult:
     The objects the text names.
     """
 
+    has_matches: bool = False
+    """
+    Whether something matched the query.
+    """
+
 
 @dataclass(kw_only=True)
 class WorldQueryEngine:
@@ -341,6 +351,11 @@ class WorldQueryEngine:
     open_containers: frozenset[str] = frozenset()
     """
     The identifiers of the places that stand open.
+    """
+
+    searched_containers: frozenset[str] = frozenset()
+    """
+    The identifiers of the closed places the robot has already looked into.
     """
 
     maximum_returned_matches: int = 16
@@ -359,16 +374,31 @@ class WorldQueryEngine:
     """
 
     @classmethod
-    def from_snapshot(cls, *, snapshot: WorldSnapshot) -> WorldQueryEngine:
+    def from_snapshot(
+        cls, *, snapshot: WorldSnapshot, read_texts: Sequence[str] = ()
+    ) -> WorldQueryEngine:
         """
-        :param snapshot: The world when the conversation starts.
-        :return: The engine of the conversation, which starts with the location of the
-            robot revealed.
+        :param snapshot: The world when the conversation starts or goes on.
+        :param read_texts: The answers the model has read before.
+        :return: The engine from then on, which starts with the location of the robot and
+            the rooms and places in the answers revealed.
         """
+        world_graph = snapshot.world_graph
         return cls(
-            world_graph=snapshot.world_graph,
+            world_graph=world_graph,
             open_containers=snapshot.open_containers,
-            revealed_location_identifiers={snapshot.robot_location},
+            searched_containers=snapshot.searched_containers,
+            revealed_location_identifiers={
+                snapshot.robot_location,
+                *(
+                    identifier
+                    for identifier in (
+                        *world_graph.rooms_by_identifier,
+                        *world_graph.places_by_identifier,
+                    )
+                    if any(json.dumps(identifier) in text for text in read_texts)
+                ),
+            },
         )
 
     @classproperty
@@ -412,12 +442,26 @@ class WorldQueryEngine:
             if not item.is_enclosed or item.place_identifier in self.open_containers
         )
 
+    @cached_property
+    def unsearched_containers(self) -> tuple[str, ...]:
+        """
+        The closed places the robot has not looked into, in the order of the world
+        graph.
+        """
+        return tuple(
+            place.identifier
+            for place in self.place_views
+            if PlaceCapability.OPENABLE in place.capabilities
+            and not place.is_open
+            and place.identifier not in self.searched_containers
+        )
+
     def answer_query(self, *, query: EqlQuery) -> WorldQueryResult:
         """
         :param query: A query of the model.
         :return: The first matches, for a query for items together with what the robot
-            holds, or the error text for a query that is not well formed. Nothing is
-            recorded as revealed.
+            holds and, if nothing matches, the places it has not looked into, or the error
+            text for a query that is not well formed. Nothing is recorded as revealed.
         """
         if not query.is_well_formed:
             return WorldQueryResult(text=self.error_text)
@@ -432,6 +476,13 @@ class WorldQueryEngine:
         }
         if len(matches) > len(shown):
             answer[AnswerKey.MORE_MATCHES] = len(matches) - len(shown)
+        unsearched_containers = (
+            self.unsearched_containers
+            if query.variable is QueryVariable.ITEM and not matches
+            else ()
+        )
+        if unsearched_containers:
+            answer[AnswerKey.NOT_LOOKED_IN] = unsearched_containers
         held_identifiers = (
             [item.identifier for item in self.world_graph.held_objects]
             if query.variable is QueryVariable.ITEM
@@ -441,9 +492,11 @@ class WorldQueryEngine:
             answer[AnswerKey.HOLDING] = held_identifiers
         return WorldQueryResult(
             text=json.dumps(answer),
+            has_matches=bool(matches),
             location_identifiers=frozenset(
                 rooms.keys()
                 | {place.identifier for places in rooms.values() for place in places}
+                | set(unsearched_containers)
             ),
             object_identifiers=frozenset(
                 identifier

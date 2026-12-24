@@ -14,10 +14,21 @@
 #   count_objects, count_people, compare_objects, find_out   leave a result to tell
 #   tell, deliver, place, throw_away, escort                 add a fact to the goal
 #   unlocated_object   an object some words name, wherever it is, which later parts act on
+#   asked_place        puts it on furniture the text does not name, so the robot asks where
 #   held_object        the object in the hand of the robot
 #   container          opens or closes a piece of furniture that opens
 #   answer             answers the question of a person
 #   refusal            asks for something the robot cannot do
+
+# Where the robot looks for an object that neither the sentence nor the map locates. It
+# looks for the types and categories of fitting_containers only there, and for any other
+# object in all furniture that opens except unfitting_containers.
+search_rules:
+  fitting_containers:
+    food: [fridge]
+    egg: [fridge]
+    wine bottle: [fridge]
+  unfitting_containers: [fridge, microwave, washing machine, tumble dryer]
 
 words:
   takeVerb: [take, get, grasp, fetch]
@@ -326,6 +337,11 @@ household_templates:
     meanings:
       - {kind: unlocated_object, object_words: obj}
       - {kind: place, location: container}
+  putObjAway:
+    text: "put {objArt} {obj} away"
+    meanings:
+      - {kind: unlocated_object, object_words: obj}
+      - {kind: asked_place, location: plcmtLoc}
   placeHeldObj:
     text: "{placeVerb} the {obj} you are holding {onLocPrep} the {plcmtLoc}"
     meanings:

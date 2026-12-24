@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
@@ -40,6 +40,7 @@ from cramspeech.plan_dataset.planner import (
     ObjectPlacedGoal,
     PersonEscortedGoal,
     QuestionAnsweredGoal,
+    QuestionAskedGoal,
     RobotAtGoal,
     SpeechDeliveredGoal,
 )
@@ -57,6 +58,7 @@ from cramspeech.planning_core.world import (
     HouseholdItemNode,
     ObjectNode,
     PlaceCapability,
+    PlaceNode,
 )
 
 if TYPE_CHECKING:
@@ -163,6 +165,21 @@ class CommandResourceKey(StrEnum):
     OPENERS = "openers"
     """
     The fillers a speaker says before the sentence.
+    """
+
+    SEARCH_RULES = "search_rules"
+    """
+    Where the robot looks for an object nobody located.
+    """
+
+    FITTING_CONTAINERS = "fitting_containers"
+    """
+    The furniture for the objects of each type or category.
+    """
+
+    UNFITTING_CONTAINERS = "unfitting_containers"
+    """
+    The furniture that is only for those objects, or for no object to fetch.
     """
 
     STANDS_ALONE = "stands_alone"
@@ -495,6 +512,13 @@ class SpokenLocation:
         """
         return self.identifier == self.room_identifier
 
+    def describe_position(self) -> str:
+        """
+        :return: Where something at the location is, as a person says it.
+        """
+        preposition = "In" if self.is_room or self.is_openable else "On"
+        return f"{preposition} the {self.words}."
+
     def fits(self, *, slot: LocationSlot) -> bool:
         """
         :param slot: A slot of a template.
@@ -675,6 +699,24 @@ class Placeholder(StrEnum):
 
 
 # %% draft
+@dataclass(frozen=True, kw_only=True)
+class SearchedPlace:
+    """
+    A place where the robot looks for an object, because the map or good sense puts it
+    there or the operator said so.
+    """
+
+    location_identifier: str
+    """
+    The place.
+    """
+
+    assumed_objects: tuple[ObjectNode, ...] = ()
+    """
+    The object as a planner assumes it there, or nothing if the map shows it there.
+    """
+
+
 @dataclass(kw_only=True)
 class CommandDraft:
     """
@@ -709,6 +751,28 @@ class CommandDraft:
     assumed_objects: list[ObjectNode] = field(default_factory=list)
     """
     The objects the sentence names that the map does not show where it names them.
+    """
+
+    vain_places: tuple[SearchedPlace, ...] = ()
+    """
+    Where the robot looks for the object first, in order, although it is not there.
+    """
+
+    found_place: SearchedPlace | None = None
+    """
+    Where the robot finds the object it looked for, or none if it had not to look for it
+    or never finds it.
+    """
+
+    question: str | None = None
+    """
+    What the robot asks the operator after it looked in vain, or none if it need not
+    ask.
+    """
+
+    operator_answer: str = ""
+    """
+    What the operator says to the question.
     """
 
     refusal: SayToken | None = None
@@ -808,10 +872,17 @@ class CommandDraft:
     def to_command_goal(self) -> CommandGoal:
         """
         :return: The goal of the command, which for a refusal is to say so to the
-            operator.
+            operator, with what the robot tries before.
         """
-        if self.refusal is not None:
-            return CommandGoal(
+        attempts = [self.to_goal_at(place=place) for place in self.vain_places]
+        if self.question is not None:
+            attempts.append(
+                CommandGoal(stages=((QuestionAskedGoal(question=self.question),),))
+            )
+        goal = (
+            self.to_goal_at(place=self.found_place)
+            if self.refusal is None
+            else CommandGoal(
                 stages=(
                     (
                         SpeechDeliveredGoal(
@@ -824,12 +895,30 @@ class CommandDraft:
                 ),
                 vocabulary=CommandVocabulary(texts=frozenset({self.refusal})),
             )
+        )
+        return replace(goal, earlier_attempts=tuple(attempts))
+
+    def to_goal_at(self, *, place: SearchedPlace | None) -> CommandGoal:
+        """
+        :param place: Where the robot looks for the object, or none if the command names
+            the place of everything or the map shows it.
+        :return: What the command asks for, with the object there.
+        """
+        assumed_objects = tuple(self.assumed_objects)
+        vocabulary = self.vocabulary
+        if place is not None:
+            assumed_objects += place.assumed_objects
+            vocabulary = vocabulary.union(
+                other=CommandVocabulary(
+                    location_identifiers=frozenset({place.location_identifier})
+                )
+            )
         return CommandGoal(
             stages=tuple(tuple(stage) for stage in self.stages),
             is_last_stage_afterwards=self.is_last_stage_afterwards,
-            assumed_objects=tuple(self.assumed_objects),
+            assumed_objects=assumed_objects,
             assumed_people=tuple(self.assumed_people),
-            vocabulary=self.vocabulary,
+            vocabulary=vocabulary,
         )
 
 
@@ -1354,6 +1443,35 @@ class PlaceMeaning(Meaning):
 
 
 @dataclass(frozen=True, kw_only=True)
+class AskedPlaceMeaning(PlaceMeaning):
+    """
+    The robot puts the objects an earlier part named on other furniture, which the
+    sentence does not name, so that it has to ask.
+    """
+
+    def bind(self, *, binder: CommandBinder, draft: CommandDraft) -> bool:
+        """
+        Differs from :meth:`PlaceMeaning.bind` in asking for the furniture, which fits the
+        object if it opens, unless the robot already has another question.
+        """
+        if draft.question is not None or not super().bind(binder=binder, draft=draft):
+            return False
+        [place_goal] = draft.stages[-1]
+        [identifier] = place_goal.place_identifiers
+        [words] = draft.vocabulary.object_names
+        location = binder.spoken_locations_by_identifier[identifier]
+        draft.question = f"Where should I put the {words}?"
+        draft.operator_answer = location.describe_position()
+        return not location.is_openable or any(
+            binder.catalog.search_rules.is_likely_in(
+                item=item, container=binder.world_graph.places_by_identifier[identifier]
+            )
+            for item in binder.world_graph.objects
+            if item.identifier in place_goal.object_identifiers
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class ThrowAwayMeaning(Meaning):
     """
     The robot puts the objects an earlier part named into any trash can.
@@ -1431,8 +1549,8 @@ class EscortMeaning(Meaning):
 @dataclass(frozen=True, kw_only=True)
 class UnlocatedObjectMeaning(Meaning):
     """
-    The part names an object without saying where it is, which the robot looks for where
-    the map shows objects of that name, or else in the room that fits it best.
+    The part names an object without saying where it is. The robot takes it from where
+    the map shows it, or looks for it itself and then asks.
     """
 
     object_words: ObjectWordsSlot
@@ -1445,43 +1563,174 @@ class UnlocatedObjectMeaning(Meaning):
         if option is None:
             return False
         draft.slot_values[self.object_words] = option.slot_text
-        visible_objects = binder.named_objects(
-            words=option.words, places=binder.state.object_places
+        draft.add_vocabulary(
+            vocabulary=CommandVocabulary(object_names=frozenset({option.words}))
+        )
+        real_objects = binder.named_objects(
+            words=option.words,
+            places=binder.state.object_places,
+            includes_hidden=True,
         )
         mapped_objects = binder.named_objects(
             words=option.words, places=binder.state.believed_object_places
         )
-        assumed_objects = ()
-        if mapped_objects:
-            location_identifiers = frozenset(
-                binder.state.believed_object_places[item.identifier].location_identifier
-                for item in mapped_objects
+        mapped_places = {
+            binder.state.believed_object_places[item.identifier].location_identifier
+            for item in mapped_objects
+        }
+        if mapped_places and mapped_places.isdisjoint(
+            binder.places_of(
+                object_identifiers=frozenset(item.identifier for item in real_objects)
             )
-        elif not visible_objects:
-            draft.refusal = SayToken.NOT_FOUND
-            location_identifiers = frozenset()
-        else:
-            room_identifier = binder.plausible_room_identifier(
-                visible_objects=visible_objects
+        ):
+            return len(mapped_places) == 1 and self.search(
+                binder=binder,
+                draft=draft,
+                words=option.words,
+                real_objects=real_objects,
+                mapped_object=mapped_objects[0],
             )
-            if room_identifier is None:
-                return False
-            assumed_objects = (
-                binder.assume_object(
-                    words=option.words, place_identifier=room_identifier
-                ),
+        if not mapped_places:
+            return self.search(
+                binder=binder,
+                draft=draft,
+                words=option.words,
+                real_objects=real_objects,
             )
-            location_identifiers = frozenset({room_identifier})
-        draft.assumed_objects.extend(assumed_objects)
+        if len(mapped_places) > 1:
+            if binder.chooses_definite_article():
+                draft.slot_values[TemplateSlot.OBJECT_ARTICLE] = "the"
+                return self.ask_which(
+                    binder=binder,
+                    draft=draft,
+                    words=option.words,
+                    mapped_objects=mapped_objects,
+                )
+            draft.slot_values[TemplateSlot.OBJECT_ARTICLE] = (
+                CommandTemplate.article_slot
+            )
         draft.focus_object_identifiers = frozenset(
-            item.identifier
-            for item in (*visible_objects, *mapped_objects, *assumed_objects)
+            item.identifier for item in (*real_objects, *mapped_objects)
         )
         draft.add_vocabulary(
-            vocabulary=CommandVocabulary(
-                location_identifiers=location_identifiers,
-                object_names=frozenset({option.words}),
+            vocabulary=CommandVocabulary(location_identifiers=frozenset(mapped_places))
+        )
+        return True
+
+    @staticmethod
+    def search(
+        *,
+        binder: CommandBinder,
+        draft: CommandDraft,
+        words: str,
+        real_objects: tuple[ObjectNode, ...],
+        mapped_object: ObjectNode | None = None,
+    ) -> bool:
+        """
+        Lets the robot look where the map wrongly shows the object, then where it is
+        likely to be, and ask if it is at none of them.
+
+        :param binder: What the world offers.
+        :param draft: The command, which gets the places and the question.
+        :param words: The words for the object.
+        :param real_objects: The objects the words name.
+        :param mapped_object: The object the map shows where it is not, if any.
+        :return: Whether the operator can say where the object is, if the robot asks.
+        """
+        assumed = binder.assume_object(words=words, place_identifier="")
+        real_places = {
+            binder.state.object_places[item.identifier].location_identifier
+            for item in real_objects
+        }
+        places = [
+            SearchedPlace(
+                location_identifier=container,
+                assumed_objects=(
+                    replace(assumed, place_identifier=container, is_enclosed=True),
+                ),
             )
+            for container in binder.likely_containers(
+                item=(*real_objects, binder.changed_object)[0]
+            )
+        ]
+        if mapped_object is not None:
+            mapped_place = binder.state.believed_object_places[mapped_object.identifier]
+            places.insert(
+                0,
+                SearchedPlace(location_identifier=mapped_place.location_identifier),
+            )
+        places = places[: binder.maximum_searched_places]
+        found_index = next(
+            (
+                index
+                for index, place in enumerate(places)
+                if place.location_identifier in real_places
+            ),
+            None,
+        )
+        draft.vain_places = tuple(places[:found_index])
+        draft.focus_object_identifiers = frozenset(
+            {assumed.identifier, *(item.identifier for item in real_objects)}
+        ) | ({mapped_object.identifier} if mapped_object is not None else frozenset())
+        if found_index is not None:
+            draft.found_place = places[found_index]
+            return True
+        draft.question = f"Where is the {words}?"
+        if not real_objects:
+            draft.operator_answer = "I do not know."
+            draft.refusal = SayToken.NOT_FOUND
+            return True
+        location = binder.state.object_places[real_objects[0].identifier]
+        spoken_location = binder.spoken_locations_by_identifier.get(
+            location.location_identifier
+        )
+        if spoken_location is None:
+            return False
+        draft.operator_answer = spoken_location.describe_position()
+        draft.found_place = SearchedPlace(
+            location_identifier=location.location_identifier,
+            assumed_objects=(
+                replace(
+                    assumed,
+                    place_identifier=location.location_identifier,
+                    is_enclosed=location.is_enclosed,
+                ),
+            ),
+        )
+        return True
+
+    @staticmethod
+    def ask_which(
+        *,
+        binder: CommandBinder,
+        draft: CommandDraft,
+        words: str,
+        mapped_objects: tuple[ObjectNode, ...],
+    ) -> bool:
+        """
+        Lets the robot ask which of several objects the operator means.
+
+        :param binder: What the world offers.
+        :param draft: The command, which gets the question and the meant objects.
+        :param words: The words for the objects.
+        :param mapped_objects: The objects the map shows for the words.
+        :return: Whether the operator can name the place of one of them.
+        """
+        places = binder.state.believed_object_places
+        location = binder.choose_spoken_place(
+            identifiers=frozenset(
+                places[item.identifier].location_identifier for item in mapped_objects
+            )
+        )
+        if location is None:
+            return False
+        draft.question = f"Which {words} do you mean?"
+        draft.operator_answer = f"The one {location.describe_position().lower()}"
+        draft.found_place = SearchedPlace(location_identifier=location.identifier)
+        draft.focus_object_identifiers = frozenset(
+            item.identifier
+            for item in mapped_objects
+            if places[item.identifier].location_identifier == location.identifier
         )
         return True
 
@@ -1667,6 +1916,13 @@ class CommandTemplate:
         return re.compile(r"\{(\w+)(?::(\w+))?\}")
 
     @classproperty
+    def article_slot(cls) -> str:
+        """
+        The slot that becomes *a* or *an*, as a template writes it.
+        """
+        return f"{{{TemplateSlot.ARTICLE}}}"
+
+    @classproperty
     def article_pattern(cls) -> re.Pattern[str]:
         """
         An article slot and the word after it as first group.
@@ -1704,9 +1960,46 @@ class CommandTemplate:
 
 
 @dataclass(frozen=True, kw_only=True)
+class SearchRules:
+    """
+    In which furniture that opens the robot looks for an object nobody located.
+    """
+
+    fitting_containers: dict[str, tuple[str, ...]]
+    """
+    The furniture for the objects of a type or category, by its words.
+    """
+
+    unfitting_containers: tuple[str, ...]
+    """
+    The furniture in which the robot looks for no other object.
+    """
+
+    def is_likely_in(self, *, item: HouseholdItemNode, container: PlaceNode) -> bool:
+        """
+        :param item: An object.
+        :param container: Furniture that opens.
+        :return: Whether it is worth looking for the object there.
+        """
+        fitting = [
+            label
+            for name in item.names
+            for label in self.fitting_containers.get(name, ())
+        ]
+        if fitting:
+            return container.label in fitting
+        return container.label not in self.unfitting_containers
+
+
+@dataclass(frozen=True, kw_only=True)
 class CommandCatalog:
     """
     All templates, follow-ups and word lists of the official commands.
+    """
+
+    search_rules: SearchRules
+    """
+    Where the robot looks for an object nobody located.
     """
 
     words: dict[str, tuple[str, ...]]
@@ -1808,7 +2101,19 @@ class CommandCatalog:
             name: CommandTemplate.from_json(data=template)
             for name, template in data[key].items()
         }
+        search_rules = data[CommandResourceKey.SEARCH_RULES]
         return cls(
+            search_rules=SearchRules(
+                fitting_containers={
+                    category: tuple(labels)
+                    for category, labels in search_rules[
+                        CommandResourceKey.FITTING_CONTAINERS
+                    ].items()
+                },
+                unfitting_containers=tuple(
+                    search_rules[CommandResourceKey.UNFITTING_CONTAINERS]
+                ),
+            ),
             words={
                 slot: tuple(words)
                 for slot, words in data[CommandResourceKey.WORDS].items()

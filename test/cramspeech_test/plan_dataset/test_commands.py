@@ -29,18 +29,22 @@ from cramspeech.plan_dataset.commands import (
 from cramspeech.plan_dataset.planner import (
     CommandVocabulary,
     AStarPlanner,
+    CommandGoal,
     CompletedPlan,
     EntityFoundGoal,
     InstructionGoal,
     ObjectPlacedGoal,
     PersonEscortedGoal,
+    PlanSequence,
     PlanVerifier,
+    QuestionAskedGoal,
     RobotAtGoal,
     SpeechDeliveredGoal,
 )
 from cramspeech.plan_dataset.simulation import (
     ClothingColor,
     ClothingItem,
+    FailureKind,
     GuestName,
     PersonGesture,
     PersonPosture,
@@ -51,6 +55,7 @@ from cramspeech.plan_dataset.simulation import (
 )
 from cramspeech.planning_core.plan_language import (
     AnswerQuestionStep,
+    AskStep,
     CloseStep,
     CommandPlan,
     FindObjectStep,
@@ -69,6 +74,12 @@ from cramspeech.planning_core.plan_language import (
     PlanStep,
     SayStep,
     SayToken,
+)
+from cramspeech.planning_core.plan_response import (
+    PlanReason,
+    PlanResponse,
+    PlanResult,
+    RobotSituation,
 )
 from cramspeech.planning_core.world import (
     ObjectNode,
@@ -634,61 +645,338 @@ def test_impossible_request_and_missing_object_are_answered_to_the_operator(
     )
 
 
-def test_object_without_a_known_place_is_looked_for_in_the_most_plausible_room(
-    bind: Callable[..., list[BoundCommand]],
-    command_world: WorldGraph,
-) -> None:
+# %% searching and asking
+def add_items(
+    *, world_graph: WorldGraph, places: Sequence[PlaceNode], item: ObjectNode
+) -> WorldGraph:
     """
-    The map lacks the orange on the desk of the bedroom.
+    :param world_graph: A world.
+    :param places: Further places.
+    :param item: A further object.
+    :return: The world with them.
+    """
+    return replace(
+        world_graph,
+        places=(*world_graph.places, *places),
+        objects=(*world_graph.objects, item),
+    )
 
-    Two other fruits are mapped there and only one in the kitchen, so the robot looks in
-    the bedroom, once.
+
+def plan_attempts(
+    *,
+    catalog: CommandCatalog,
+    world_graph: WorldGraph,
+    state: SymbolicState,
+    situation_kind: SituationKind,
+    changed_identifier: str,
+) -> PlanSequence:
     """
-    world_graph = replace(
-        command_world,
-        objects=(
-            *command_world.objects,
-            ObjectNode(
-                identifier="pear_1",
-                label="pear",
-                category_labels=("fruit",),
-                place_identifier="desk_1",
-            ),
-            ObjectNode(
-                identifier="plum_1",
-                label="plum",
-                category_labels=("fruit",),
-                place_identifier="desk_1",
-            ),
+    :param catalog: The commands.
+    :param world_graph: A world.
+    :param state: The truth and the map of an episode.
+    :param situation_kind: How the map differs from the truth.
+    :param changed_identifier: The object the operator wants.
+    :return: The plans for bringing the object to the operator.
+    """
+    binder = CommandBinder(
+        catalog=catalog,
+        world_graph=world_graph,
+        state=state,
+        random_number_generator=Random(0),
+        situation=Situation(
+            kind=situation_kind, state=state, changed_identifier=changed_identifier
         ),
     )
+    command = binder.bind_command(path=("bringMeObj",))
+    return AStarPlanner(world_graph=world_graph).plan_until_done(
+        goal=InstructionGoal(commands=(command.goal,)),
+        state=state,
+        allowed_identifiers=binder.allowed_identifiers(goals=(command.goal,)),
+        operator_answer=command.operator_answer,
+    )
+
+
+def fetch_steps(
+    *, location: str, words: str, is_enclosed: bool = False
+) -> tuple[PlanStep, ...]:
+    """
+    :param location: Where the robot looks.
+    :param words: What it looks for.
+    :param is_enclosed: Whether it has to open the location.
+    :return: The steps that bring the object from there to the operator.
+    """
+    opening = (OpenStep(location=location),) if is_enclosed else ()
+    closing = (CloseStep(location=location),) if is_enclosed else ()
+    return (
+        NavigateToLocationStep(location=location),
+        *opening,
+        FindObjectStep(item_name=words),
+        PickUpStep(item_name=words),
+        *closing,
+        NavigateToPersonStep(person=PersonName.OPERATOR),
+        GiveStep(item_name=words, person=PersonName.OPERATOR),
+    )
+
+
+def dressers() -> tuple[PlaceNode, ...]:
+    """
+    :return: Four dressers over the rooms of the command world.
+    """
+    return tuple(
+        PlaceNode(
+            identifier=f"dresser_{number}",
+            label="dresser",
+            room_identifier=room,
+            capabilities=frozenset(
+                {PlaceCapability.SUPPORTING_SURFACE, PlaceCapability.OPENABLE}
+            ),
+        )
+        for number, room in enumerate(
+            ("bedroom_1", "bedroom_1", "living_room_1", "living_room_1"), start=1
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "category", "place", "looked_in"),
+    [
+        ("yogurt", "food", "fridge_1", ["fridge_1"]),
+        ("egg", "breakfast", "fridge_1", ["fridge_1"]),
+        ("book", "publication", "dresser_1", ["dresser_1"]),
+        (
+            "book",
+            "publication",
+            "dresser_3",
+            ["dresser_1", "dresser_2", "dresser_3"],
+        ),
+    ],
+)
+def test_hidden_object_is_looked_for_in_furniture_it_fits_in(
+    catalog: CommandCatalog,
+    command_world: WorldGraph,
+    label: str,
+    category: str,
+    place: str,
+    looked_in: list[str],
+) -> None:
+    """
+    The robot looks for food in the fridge and for anything else in the other furniture
+    that opens, one place per plan, closes what it opened, and stops where it finds the
+    object.
+    """
+    world_graph = add_items(
+        world_graph=command_world,
+        places=dressers(),
+        item=ObjectNode(
+            identifier=f"{label}_1",
+            label=label,
+            category_labels=(category,),
+            place_identifier=place,
+            is_enclosed=True,
+        ),
+    )
+    plans = plan_attempts(
+        catalog=catalog,
+        world_graph=world_graph,
+        state=SymbolicState.from_world_graph(
+            world_graph=world_graph,
+            robot_location="living_room_1",
+            operator_location="sofa_1",
+        ),
+        situation_kind=SituationKind.HIDDEN_OBJECT,
+        changed_identifier=f"{label}_1",
+    )
+
+    expected_steps = [
+        fetch_steps(location=location, words=label, is_enclosed=True)
+        for location in looked_in
+    ]
+    assert plans.first_plan.steps == expected_steps[0]
+    assert [follow_up.plan.steps for follow_up in plans.follow_ups] == [
+        (CloseStep(location=searched), *steps)
+        for searched, steps in zip(looked_in, expected_steps[1:])
+    ]
+    assert {
+        (follow_up.response.result, follow_up.response.reasons)
+        for follow_up in plans.follow_ups
+    } == {
+        (
+            PlanResult.FAILED,
+            (PlanReason(code=FailureKind.OBJECT_NOT_FOUND, about=location),),
+        )
+        for location in looked_in[:-1]
+    }
+
+
+@pytest.mark.parametrize("is_in_world", [True, False])
+def test_robot_asks_after_it_looked_at_three_places(
+    catalog: CommandCatalog, command_world: WorldGraph, is_in_world: bool
+) -> None:
+    """
+    A book that is in none of the first three dressers is asked for.
+
+    The robot takes it from the desk, as the operator says, or tells that it did not
+    find it if the operator does not know either.
+    """
+    book = ObjectNode(identifier="book_1", label="book", place_identifier="desk_1")
+    world_graph = add_items(world_graph=command_world, places=dressers(), item=book)
     full_state = SymbolicState.from_world_graph(
         world_graph=world_graph,
         robot_location="living_room_1",
         operator_location="fridge_1",
     )
+    place = {full_state.object_places["book_1"]}
+    plans = plan_attempts(
+        catalog=catalog,
+        world_graph=world_graph,
+        state=replace(
+            full_state,
+            object_locations=full_state.object_locations
+            - (frozenset() if is_in_world else place),
+            believed_object_locations=full_state.believed_object_locations - place,
+        ),
+        situation_kind=(
+            SituationKind.UNMAPPED_OBJECT
+            if is_in_world
+            else SituationKind.UNFULFILLABLE_TARGET
+        ),
+        changed_identifier="book_1",
+    )
+
+    *searches, asking, last = [
+        plans.first_plan.steps,
+        *(follow_up.plan.steps for follow_up in plans.follow_ups),
+    ]
+    assert [
+        step.location
+        for steps in searches
+        for step in steps
+        if isinstance(step, OpenStep)
+    ] == ["dresser_1", "dresser_2", "dresser_3"]
+    assert asking == (
+        CloseStep(location="dresser_3"),
+        NavigateToPersonStep(person=PersonName.OPERATOR),
+        AskStep(person=PersonName.OPERATOR, text="Where is the book?"),
+    )
+    assert plans.follow_ups[-1].response == PlanResponse(
+        result=PlanResult.ANSWERED,
+        step=len(asking),
+        situation=RobotSituation(
+            robot_location="fridge_1", held_objects=(), open_containers=()
+        ),
+        answer="On the desk." if is_in_world else "I do not know.",
+    )
+    assert last == (
+        fetch_steps(location="desk_1", words="book")
+        if is_in_world
+        else (SayStep(text=SayToken.NOT_FOUND),)
+    )
+
+
+def test_moved_object_is_first_looked_for_where_the_map_shows_it(
+    catalog: CommandCatalog, command_world: WorldGraph
+) -> None:
+    """
+    The orange lies on the side table and not on the desk of the map, so the robot looks
+    on the desk and then asks, since no furniture that opens is worth a look.
+    """
+    full_state = SymbolicState.from_world_graph(
+        world_graph=command_world,
+        robot_location="living_room_1",
+        operator_location="fridge_1",
+    )
+    mapped = full_state.object_places["orange_1"]
     state = replace(
         full_state,
-        believed_object_locations=full_state.believed_object_locations
-        - {full_state.object_places["orange_1"]},
+        object_locations=full_state.object_locations - {mapped}
+        | {replace(mapped, location_identifier="side_table_1")},
+    )
+
+    plans = plan_attempts(
+        catalog=catalog,
+        world_graph=command_world,
+        state=state,
+        situation_kind=SituationKind.STALE_OBJECT_LOCATION,
+        changed_identifier="orange_1",
+    )
+
+    assert plans.first_plan.steps == fetch_steps(location="desk_1", words="orange")
+    assert [follow_up.plan.steps for follow_up in plans.follow_ups] == [
+        (
+            NavigateToPersonStep(person=PersonName.OPERATOR),
+            AskStep(person=PersonName.OPERATOR, text="Where is the orange?"),
+        ),
+        fetch_steps(location="side_table_1", words="orange"),
+    ]
+
+
+def test_robot_asks_which_object_only_if_the_sentence_means_a_certain_one(
+    catalog: CommandCatalog, command_world: WorldGraph
+) -> None:
+    """
+    With apples at two places, *the* apple may be either, so the robot asks which one,
+    while any will do for *an* apple.
+    """
+    world_graph = add_items(
+        world_graph=command_world,
+        places=(),
+        item=ObjectNode(identifier="apple_2", label="apple", place_identifier="desk_1"),
+    )
+    state = SymbolicState.from_world_graph(
+        world_graph=world_graph,
+        robot_location="living_room_1",
+        operator_location="fridge_1",
     )
     commands = [
-        command
-        for command in bind(path=("bringMeObj",), state=state, world_graph=world_graph)
-        if command.sentence.endswith(" an orange")
+        CommandBinder(
+            catalog=catalog,
+            world_graph=world_graph,
+            state=state,
+            random_number_generator=Random(seed),
+            uses_everyday_words=True,
+        ).bind_command(path=("bringMeObj",))
+        for seed in range(60)
     ]
+    questions = {
+        command.sentence.split(" me ")[1]: [
+            atom.question
+            for attempt in command.goal.earlier_attempts
+            for stage in attempt.stages
+            for atom in stage
+        ]
+        for command in commands
+        if command.sentence.endswith(" apple")
+    }
+
+    assert questions == {
+        "an apple": [],
+        "the apple": ["Which apple do you mean?"],
+    }
+
+
+def test_robot_asks_where_to_put_something_away(
+    bind: Callable[..., list[BoundCommand]], command_world: WorldGraph
+) -> None:
+    """
+    The sentence names no place, so the operator has to, and the object goes there.
+
+    Nobody puts a knife or a cup in the fridge.
+    """
+    places = command_world.places_by_identifier
+    commands = bind(path=("putObjAway",))
 
     assert commands
     for command in commands:
-        assert verified_plan(
-            world_graph=world_graph, state=state, command=command
-        ).steps == (
-            NavigateToLocationStep(location="bedroom_1"),
-            FindObjectStep(item_name="orange"),
-            PickUpStep(item_name="orange"),
-            NavigateToPersonStep(person=PersonName.OPERATOR),
-            GiveStep(item_name="orange", person=PersonName.OPERATOR),
+        [asking] = command.goal.earlier_attempts
+        [[asked]] = asking.stages
+        [placed] = command.goal.stages[-1]
+        [place] = placed.place_identifiers
+        assert command.sentence.endswith(" away")
+        assert asked.question == (
+            f"Where should I put the {command.sentence.split()[-2]}?"
         )
+        assert command.operator_answer.endswith(f" the {places[place].label}.")
+        assert place != "fridge_1"
 
 
 def test_furniture_label_repeated_in_the_house_is_spoken_with_its_room(
@@ -1154,20 +1442,21 @@ def test_stream_yields_only_instructions_the_truth_accepts(
     command_world: WorldGraph,
 ) -> None:
     """
-    Every drawn instruction has a plan that reaches the goal of each of its commands.
+    Every drawn instruction has plans that together reach the goal of each of its
+    commands.
     """
     drawer = InstructionDrawer(catalog=catalog, random_number_generator=Random(0))
     instructions = draw_instructions(drawer=drawer, world_graph=command_world, count=30)
 
     assert len(instructions) == 30
     for instruction in instructions:
-        assert PlanVerifier(world_graph=command_world).verify_plan(
-            plan_text=instruction.plan.to_python_text(),
-            goal=instruction.goal,
-            state=instruction.state,
-            allowed_identifiers=instruction.allowed_identifiers,
-        ) == CompletedPlan(
-            step_count=len(instruction.plan.steps),
+        execution = instruction.start_execution(world_graph=command_world)
+        for plan in instruction.plans:
+            execution.run_plan(
+                plan=plan, allowed_identifiers=instruction.allowed_identifiers
+            )
+        assert execution.report() == CompletedPlan(
+            step_count=instruction.step_count,
             reached_command_count=len(instruction.goal.commands),
             command_count=len(instruction.goal.commands),
         )
@@ -1276,7 +1565,8 @@ def test_robot_puts_down_what_is_in_the_way_before_it_takes_something_else(
         held_identifier = instruction.state.held_object_identifier
         hand_steps = [
             step
-            for step in instruction.plan.steps
+            for plan in instruction.plans
+            for step in plan.steps
             if isinstance(step, (PlaceStep, GiveStep, PickUpStep))
         ]
         assert held_identifier not in instruction.command_mentions[0].object_names
@@ -1288,11 +1578,20 @@ def test_robot_puts_down_what_is_in_the_way_before_it_takes_something_else(
         assert isinstance(hand_steps[1], PickUpStep)
 
 
+ASKING_GOAL = CommandGoal(stages=((QuestionAskedGoal(question="Where is the cup?"),),))
+
+
 @pytest.mark.parametrize(
     ("requirements", "command_changes", "is_accepted"),
     [
         ({}, {}, True),
         ({"allows_stand_alone": False}, {"stands_alone": True}, False),
+        (
+            {"is_single_attempt": True},
+            {"goal": replace(ASKING_GOAL, earlier_attempts=(ASKING_GOAL,))},
+            False,
+        ),
+        ({"is_single_attempt": True}, {}, True),
         ({"allows_stand_alone": True}, {"stands_alone": True}, True),
         (
             {"required_mentions": frozenset({"fridge_1", "apple"})},
@@ -1617,7 +1916,7 @@ def test_drawn_plans_name_everyone_the_sentence_names(
     instructions = draw_instructions(drawer=drawer, world_graph=command_world, count=60)
 
     for instruction in instructions:
-        plan_text = instruction.plan.to_python_text()
+        plan_text = "\n".join(plan.to_python_text() for plan in instruction.plans)
         assert all(
             f'"{name}"' in plan_text
             for goal in instruction.goal.commands

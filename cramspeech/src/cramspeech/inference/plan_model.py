@@ -19,8 +19,10 @@ from cramspeech.planning_core.conversation import (
     ChatMarkup,
     ChatMessage,
     ChatRole,
+    Exchange,
     InstructionPlanner,
     MultiTurnChatFormatter,
+    PlanExchange,
     PlanningConversation,
     PlanTurn,
     QueryExchange,
@@ -38,6 +40,7 @@ from cramspeech.planning_core.plan_language import (
     PlanKeyword,
     PlanStep,
 )
+from cramspeech.planning_core.plan_response import PlanResponse
 from cramspeech.planning_core.world import WorldSnapshot
 
 
@@ -290,13 +293,57 @@ class PlanModel(LocalLanguageModel, InstructionPlanner, QuestionAnswerer):
         instruction: str,
         snapshot: WorldSnapshot,
     ) -> PlanningConversation | PlanLanguageError:
-        engine = WorldQueryEngine.from_snapshot(snapshot=snapshot)
-        exchanges: tuple[QueryExchange, ...] = ()
+        return self.write_until_plan(
+            instruction=instruction,
+            robot_location=snapshot.robot_location,
+            exchanges=(),
+            snapshot=snapshot,
+        )
+
+    def continue_conversation(
+        self,
+        *,
+        conversation: PlanningConversation,
+        response: PlanResponse,
+        snapshot: WorldSnapshot,
+    ) -> PlanningConversation | PlanLanguageError:
+        return self.write_until_plan(
+            instruction=conversation.instruction,
+            robot_location=conversation.robot_location,
+            exchanges=(
+                *conversation.exchanges,
+                PlanExchange(turn=conversation.plan_turn, response=response),
+            ),
+            snapshot=snapshot,
+        )
+
+    def write_until_plan(
+        self,
+        *,
+        instruction: str,
+        robot_location: str,
+        exchanges: tuple[Exchange, ...],
+        snapshot: WorldSnapshot,
+    ) -> PlanningConversation | PlanLanguageError:
+        """
+        :param instruction: The spoken instruction.
+        :param robot_location: Where the robot stood when it was given.
+        :param exchanges: The turns so far and their answers.
+        :param snapshot: The present world.
+        :return: The conversation up to the next plan, or why a turn is no tool call and
+            no plan.
+        """
+        engine = WorldQueryEngine.from_snapshot(
+            snapshot=snapshot,
+            read_texts=[
+                text for exchange in exchanges for text in exchange.response_texts
+            ],
+        )
         while True:
             turn = self.write_turn(
                 prompt=self.formatter.render_prompt(
                     instruction=instruction,
-                    robot_location=snapshot.robot_location,
+                    robot_location=robot_location,
                     exchanges=exchanges,
                 ),
                 grammar=AgentTurnGrammar(
@@ -304,7 +351,8 @@ class PlanModel(LocalLanguageModel, InstructionPlanner, QuestionAnswerer):
                         engine.revealed_location_identifiers
                     ),
                     allow_thinking=self.reasoning_format is ReasoningFormat.THINK_TAGS,
-                    allow_queries=len(exchanges) < self.maximum_query_turn_count,
+                    allow_queries=QueryExchange.count_query_turns(exchanges=exchanges)
+                    < self.maximum_query_turn_count,
                 ),
             )
             if isinstance(turn, PlanLanguageError):
@@ -312,7 +360,7 @@ class PlanModel(LocalLanguageModel, InstructionPlanner, QuestionAnswerer):
             if isinstance(turn, PlanTurn):
                 return PlanningConversation(
                     instruction=instruction,
-                    robot_location=snapshot.robot_location,
+                    robot_location=robot_location,
                     exchanges=exchanges,
                     plan_turn=turn,
                 )

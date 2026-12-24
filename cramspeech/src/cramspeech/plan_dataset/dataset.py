@@ -40,7 +40,7 @@ from cramspeech.plan_dataset.trajectories import (
     OracleTrajectoryBuilder,
     QueryStrategy,
 )
-from cramspeech.planning_core.conversation import PlanningConversation
+from cramspeech.planning_core.conversation import PlanningConversation, QueryExchange
 from cramspeech.planning_core.eql import EqlQuery, WorldQueryEngine
 from cramspeech.planning_core.world import WorldGraph
 
@@ -372,7 +372,10 @@ class EpisodeGenerator:
             conversation = builder.build_conversation(
                 drawn_instruction=drawn_instruction
             )
-            if len(conversation.exchanges) > self.maximum_query_turn_count:
+            if (
+                QueryExchange.count_query_turns(exchanges=conversation.exchanges)
+                > self.maximum_query_turn_count
+            ):
                 strategy = QueryStrategy.BATCHED
                 conversation = replace(builder, strategy=strategy).build_conversation(
                     drawn_instruction=drawn_instruction

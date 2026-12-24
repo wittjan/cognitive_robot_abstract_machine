@@ -69,7 +69,7 @@ class TrainingConfiguration(CommandLineSettings):
     How many validations in a row may bring no improvement before the run stops.
     """
 
-    maximum_sequence_length: int = 2048
+    maximum_sequence_length: int = 4096
     """
     The most tokens of a chat.
     """

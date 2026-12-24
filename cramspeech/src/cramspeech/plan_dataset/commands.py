@@ -691,6 +691,11 @@ class CommandDraft:
     The facts of each stage of the goal.
     """
 
+    is_last_stage_afterwards: bool = False
+    """
+    Whether the last stage has to be reached after the earlier ones.
+    """
+
     vocabulary: CommandVocabulary = field(default_factory=CommandVocabulary)
     """
     What the sentence names.
@@ -772,6 +777,16 @@ class CommandDraft:
             return frozenset({PersonName.OPERATOR})
         return self.person_focus.names
 
+    def add_social_goal(self, *, goal: GoalAtom) -> None:
+        """
+        :param goal: Something the robot does with a person, which comes after what the
+            command has it say before.
+        """
+        if any(isinstance(atom, SpeechDeliveredGoal) for atom in self.stages[-1]):
+            self.stages.append([])
+            self.is_last_stage_afterwards = True
+        self.stages[-1].append(goal)
+
     def add_vocabulary(self, *, vocabulary: CommandVocabulary) -> None:
         """
         :param vocabulary: More words and places the sentence names.
@@ -811,6 +826,7 @@ class CommandDraft:
             )
         return CommandGoal(
             stages=tuple(tuple(stage) for stage in self.stages),
+            is_last_stage_afterwards=self.is_last_stage_afterwards,
             assumed_objects=tuple(self.assumed_objects),
             assumed_people=tuple(self.assumed_people),
             vocabulary=self.vocabulary,
@@ -1244,8 +1260,8 @@ class TellMeaning(Meaning):
 
     def bind(self, *, binder: CommandBinder, draft: CommandDraft) -> bool:
         texts = self.spoken_texts(binder=binder, draft=draft)
-        draft.stages[-1].append(
-            SpeechDeliveredGoal(
+        draft.add_social_goal(
+            goal=SpeechDeliveredGoal(
                 texts=texts,
                 listener_names=draft.addressee_names(addressee=self.listener),
             )
@@ -1400,8 +1416,8 @@ class EscortMeaning(Meaning):
                     location_identifiers=frozenset({destination.identifier})
                 )
             )
-        draft.stages[-1].append(
-            PersonEscortedGoal(
+        draft.add_social_goal(
+            goal=PersonEscortedGoal(
                 person_names=mention.names,
                 action=self.action,
                 destination_identifiers=(

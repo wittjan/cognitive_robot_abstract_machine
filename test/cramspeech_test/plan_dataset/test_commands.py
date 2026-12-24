@@ -52,8 +52,12 @@ from cramspeech.plan_dataset.simulation import (
 from cramspeech.planning_core.plan_language import (
     AnswerQuestionStep,
     CloseStep,
+    CommandPlan,
     FindObjectStep,
+    FindPersonStep,
+    FollowStep,
     GiveStep,
+    GuideStep,
     InstructionPlan,
     NavigateToLocationStep,
     NavigateToPersonStep,
@@ -62,6 +66,7 @@ from cramspeech.planning_core.plan_language import (
     PickUpStep,
     PlaceStep,
     PlanAction,
+    PlanStep,
     SayStep,
     SayToken,
 )
@@ -1381,3 +1386,207 @@ def test_only_styles_other_than_official_use_everyday_words(
     assert not any(map(uses_everyday_phrase, sentences[UtteranceStyle.OFFICIAL]))
     for style in set(UtteranceStyle) - {UtteranceStyle.OFFICIAL}:
         assert any(map(uses_everyday_phrase, sentences[style]))
+
+
+# %% fidelity to the sentence
+def binding(*, commands: list[BoundCommand], mentions: frozenset[str]) -> BoundCommand:
+    """
+    :param commands: The commands a path binds to.
+    :param mentions: The people the command has to name.
+    :return: The first such command.
+    """
+    return next(
+        command for command in commands if command.mentions.person_names == mentions
+    )
+
+
+@pytest.mark.parametrize(
+    ("followup", "last_step_type"),
+    [
+        ("followPrs", FollowStep),
+        ("followPrsToRoom", FollowStep),
+        ("guidePrsToBeacon", GuideStep),
+        ("talkInfo", SayStep),
+    ],
+)
+def test_person_is_greeted_before_what_the_sentence_asks_for_next(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+    followup: str,
+    last_step_type: type[PlanStep],
+) -> None:
+    """
+    A plan greets first, whatever the robot does with the person after that.
+    """
+    commands = bind(path=("greetNameInRm", followup))
+
+    assert commands
+    for command in commands:
+        *_, greeting, last_step = verified_plan(
+            world_graph=command_world, state=command_state, command=command
+        ).steps
+        assert greeting == SayStep(text=SayToken.GREETING)
+        assert type(last_step) is last_step_type
+
+
+def test_plan_that_greets_too_late_does_not_reach_the_goal(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The verdict on the steps of a right plan in the wrong order is that the command is
+    not done.
+    """
+    command = bind(path=("greetNameInRm", "followPrs"))[0]
+    plan = verified_plan(
+        world_graph=command_world, state=command_state, command=command
+    )
+    *arrival, greeting, following = plan.steps
+    late_plan = InstructionPlan(
+        commands=(CommandPlan(steps=(*arrival, following, greeting)),)
+    )
+
+    report = PlanVerifier(world_graph=command_world).verify_plan(
+        plan_text=late_plan.to_python_text(),
+        goal=InstructionGoal(commands=(command.goal,)),
+        state=command_state,
+        allowed_identifiers=allowed_identifiers(
+            world_graph=command_world, state=command_state, command=command
+        ),
+    )
+
+    assert report == CompletedPlan(
+        step_count=len(plan.steps), reached_command_count=0, command_count=1
+    )
+
+
+def test_described_person_is_looked_for_even_if_the_sentence_also_names_them(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    Robin is the person raising their right arm, which only the truth knows, so a plan
+    that follows Robin still looks for the person it has to guide.
+    """
+    description = "person raising their right arm"
+    following = binding(
+        commands=bind(path=("meetPrsAtBeac", "followPrs")),
+        mentions=frozenset({GuestName.ROBIN}),
+    )
+    guiding = binding(
+        commands=bind(path=("findPrsInRoom", "guidePrsToBeacon"), seed_count=200),
+        mentions=frozenset({description}),
+    )
+
+    steps = verified_plan(
+        world_graph=command_world,
+        state=command_state,
+        command=following.compose(second=guiding),
+    ).steps
+
+    assert FindPersonStep(person=description) in steps
+    assert [step.person for step in steps if isinstance(step, GuideStep)] == [
+        description
+    ]
+
+
+def test_commands_whose_people_the_same_words_fit_are_not_merged(
+    bind: Callable[..., list[BoundCommand]],
+) -> None:
+    """
+    A search for just any person would also find the person a merged command describes,
+    while a name fits only one person.
+    """
+    asking = bind(path=("tellPrsInfoInLoc",))[0]
+    describing = bind(path=("findPrsInRoom", "followPrs"))[0]
+    meeting = binding(
+        commands=bind(path=("meetPrsAtBeac", "followPrs")),
+        mentions=frozenset({GuestName.ROBIN}),
+    )
+
+    assert describing.compose(second=asking) is None
+    assert asking.compose(second=describing) is None
+    assert meeting.compose(second=meeting) is not None
+
+
+def test_described_person_of_a_later_command_is_looked_for_again(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The robot stands beside Robin after the first command, and still looks for the
+    person the second command describes before it speaks to them.
+    """
+    description = "person raising their right arm"
+    meeting = binding(
+        commands=bind(path=("greetNameInRm", "followPrs")),
+        mentions=frozenset({GuestName.ROBIN}),
+    )
+    telling = binding(
+        commands=bind(path=("findPrsInRoom", "talkInfo"), seed_count=200),
+        mentions=frozenset({description}),
+    )
+
+    plan = AStarPlanner(world_graph=command_world).plan_instruction(
+        goal=InstructionGoal(commands=(meeting.goal, telling.goal)),
+        state=command_state,
+        allowed_identifiers=allowed_identifiers(
+            world_graph=command_world, state=command_state, command=telling
+        )
+        | meeting.mentions.person_names,
+    )
+
+    assert FindPersonStep(person=description) in plan.commands[1].steps
+
+
+def test_nobody_is_escorted_to_a_place_the_sentence_does_not_send_them_to(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    Following Jane to where the object goes, or the operator to where the robot counts,
+    would save a step, but nobody asked for it.
+    """
+    following = binding(
+        commands=bind(path=("goToLoc", "meetName", "followPrs")),
+        mentions=frozenset({GuestName.JANE}),
+    )
+    counting = bind(path=("countPrsInRoom",))[0]
+    fetching = bind(path=("takeObjFromPlcmt", "putObjInTrash"))[0]
+
+    for errand in (counting, fetching):
+        steps = verified_plan(
+            world_graph=command_world,
+            state=command_state,
+            command=errand.compose(second=following),
+        ).steps
+        assert [step for step in steps if isinstance(step, FollowStep)] == [
+            FollowStep(person=GuestName.JANE, destination=None)
+        ]
+
+
+def test_drawn_plans_name_everyone_the_sentence_names(
+    catalog: CommandCatalog,
+    command_world: WorldGraph,
+) -> None:
+    """
+    Every person an instruction mentions occurs in its plan, also where two commands are
+    merged.
+    """
+    drawer = InstructionDrawer(
+        catalog=catalog, random_number_generator=Random(1), composed_share=0.5
+    )
+    instructions = draw_instructions(drawer=drawer, world_graph=command_world, count=60)
+
+    for instruction in instructions:
+        plan_text = instruction.plan.to_python_text()
+        assert all(
+            f'"{name}"' in plan_text
+            for goal in instruction.goal.commands
+            for name in goal.vocabulary.person_names
+        )

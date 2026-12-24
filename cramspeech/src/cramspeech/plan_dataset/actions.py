@@ -844,6 +844,23 @@ class AnswerQuestionAction(ActionDefinition[AnswerQuestionStep]):
                 yield AnswerQuestionStep(person=person)
 
 
+@dataclass(frozen=True, kw_only=True)
+class EscortRequest:
+    """
+    Whom a command asks to follow or to guide.
+    """
+
+    person: str
+    """
+    The words a plan names the person with.
+    """
+
+    destination: str | None
+    """
+    Where the escort has to end, or none if the command does not say.
+    """
+
+
 @dataclass(kw_only=True)
 class Escort(ABC):
     """
@@ -888,6 +905,25 @@ class Escort(ABC):
             robot_location=step.destination,
         )
 
+    @staticmethod
+    def requested_escorts(
+        *, action: PlanAction, state: SymbolicState, search: CommandSearch
+    ) -> Iterator[EscortRequest]:
+        """
+        :param action: Whether to follow or to guide.
+        :param state: The moment before the step.
+        :param search: The search that asks.
+        :return: Each escort the command asks for whose person stands where the robot
+            stands. An escort nobody asked for is no way to get somewhere.
+        """
+        for goal in search.escort_goals(action=action):
+            for person in search.reachable_person_names(state=state):
+                escorted = search.engine.resolve_person(state=state, words=person)
+                if escorted.name not in goal.person_names:
+                    continue
+                for destination in sorted(goal.destination_identifiers or {None}):
+                    yield EscortRequest(person=person, destination=destination)
+
 
 @dataclass(kw_only=True)
 class FollowAction(Escort, ActionDefinition[FollowStep]):
@@ -903,11 +939,10 @@ class FollowAction(Escort, ActionDefinition[FollowStep]):
     def propose_candidates(
         self, *, state: SymbolicState, search: CommandSearch
     ) -> Iterator[FollowStep]:
-        if PlanAction.FOLLOW not in search.escort_actions:
-            return
-        for person in search.reachable_person_names(state=state):
-            for location in (None, *search.location_identifiers):
-                yield FollowStep(person=person, destination=location)
+        for request in self.requested_escorts(
+            action=PlanAction.FOLLOW, state=state, search=search
+        ):
+            yield FollowStep(person=request.person, destination=request.destination)
 
 
 @dataclass(kw_only=True)
@@ -924,8 +959,7 @@ class GuideAction(Escort, ActionDefinition[GuideStep]):
     def propose_candidates(
         self, *, state: SymbolicState, search: CommandSearch
     ) -> Iterator[GuideStep]:
-        if PlanAction.GUIDE not in search.escort_actions:
-            return
-        for person in search.reachable_person_names(state=state):
-            for location in search.location_identifiers:
-                yield GuideStep(person=person, destination=location)
+        for request in self.requested_escorts(
+            action=PlanAction.GUIDE, state=state, search=search
+        ):
+            yield GuideStep(person=request.person, destination=request.destination)

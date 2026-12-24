@@ -128,10 +128,16 @@ class BoundCommand:
         """
         :param second: The command the operator says after this one.
         :return: The command that asks for both, whose path lists the paths of both, or
-            none if either has two stages. Both are done in any order, unless one only
-            asks the robot to go somewhere.
+            none if either has two stages or the words for a person of one also fit a
+            person of the other. Both are done in any order, unless one only asks the
+            robot to go somewhere.
         """
-        if len(self.goal.stages) > 1 or len(second.goal.stages) > 1:
+        if (
+            len(self.goal.stages) > 1
+            or len(second.goal.stages) > 1
+            or self.goal.has_person_described_by(other=second.goal)
+            or second.goal.has_person_described_by(other=self.goal)
+        ):
             return None
         stages = (*self.goal.stages, *second.goal.stages)
         if not any(isinstance(atom, RobotAtGoal) for stage in stages for atom in stage):

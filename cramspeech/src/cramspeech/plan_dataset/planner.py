@@ -26,6 +26,7 @@ from cramspeech.plan_dataset.exceptions import (
 from cramspeech.plan_dataset.simulation import (
     BeliefOracle,
     FailureKind,
+    GuestName,
     ObjectLocation,
     PersonState,
     SymbolicState,
@@ -95,6 +96,24 @@ class GoalAtom(ABC):
         :return: Whether the fact holds in that moment.
         """
 
+    def without_hidden_people(self) -> Self:
+        """
+        :return: The fact as a planner may know it, which names nobody that the
+            instruction only describes.
+        """
+        return self
+
+    @staticmethod
+    def drop_hidden_people(*, names: frozenset[str]) -> frozenset[str]:
+        """
+        :param names: The real people who count and the one the instruction assumes.
+        :return: The assumed person alone, or everybody if the instruction names them.
+        """
+        assumed_names = frozenset(
+            name for name in names if not isinstance(name, GuestName)
+        )
+        return assumed_names or names
+
     def minimum_remaining_steps(self, *, state: SymbolicState) -> int:
         """
         :param state: One moment of an episode.
@@ -121,6 +140,23 @@ class GoalAtom(ABC):
             state.object_places[identifier].location_identifier in location_identifiers
             for identifier in object_identifiers
             if identifier in state.object_places
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PeopleGoal(GoalAtom, ABC):
+    """
+    One of some people is part of the fact.
+    """
+
+    person_names: frozenset[str]
+    """
+    The people who count.
+    """
+
+    def without_hidden_people(self) -> Self:
+        return replace(
+            self, person_names=self.drop_hidden_people(names=self.person_names)
         )
 
 
@@ -202,14 +238,9 @@ class ObjectPlacedGoal(ObjectMovedGoal):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ObjectDeliveredGoal(ObjectMovedGoal):
+class ObjectDeliveredGoal(ObjectMovedGoal, PeopleGoal):
     """
     One of the objects was given to one of the people.
-    """
-
-    person_names: frozenset[str]
-    """
-    The people who count.
     """
 
     def is_reached(self, *, state: SymbolicState) -> bool:
@@ -256,6 +287,11 @@ class SpeechDeliveredGoal(GoalAtom):
     The people who count.
     """
 
+    def without_hidden_people(self) -> Self:
+        return replace(
+            self, listener_names=self.drop_hidden_people(names=self.listener_names)
+        )
+
     def is_reached(self, *, state: SymbolicState) -> bool:
         return any(
             record.listener_name in self.listener_names and record.text in self.texts
@@ -264,14 +300,9 @@ class SpeechDeliveredGoal(GoalAtom):
 
 
 @dataclass(frozen=True, kw_only=True)
-class FeatureFoundOutGoal(GoalAtom):
+class FeatureFoundOutGoal(PeopleGoal):
     """
     The robot found out a feature of one of the people.
-    """
-
-    person_names: frozenset[str]
-    """
-    The people who count.
     """
 
     feature: PersonFeature
@@ -287,14 +318,9 @@ class FeatureFoundOutGoal(GoalAtom):
 
 
 @dataclass(frozen=True, kw_only=True)
-class QuestionAnsweredGoal(GoalAtom):
+class QuestionAnsweredGoal(PeopleGoal):
     """
     The robot answered the question of one of the people.
-    """
-
-    person_names: frozenset[str]
-    """
-    The people who count.
     """
 
     def is_reached(self, *, state: SymbolicState) -> bool:
@@ -302,14 +328,9 @@ class QuestionAnsweredGoal(GoalAtom):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PersonEscortedGoal(GoalAtom):
+class PersonEscortedGoal(PeopleGoal):
     """
     The robot followed or guided one of the people.
-    """
-
-    person_names: frozenset[str]
-    """
-    The people who count.
     """
 
     action: PlanAction
@@ -454,6 +475,12 @@ class CommandGoal(NestedTupleJSONSerializer):
     The facts of each stage, which hold together in one moment.
     """
 
+    is_last_stage_afterwards: bool = False
+    """
+    Whether the last stage has to be reached after the earlier ones, so that a moment
+    in which it already holds reaches none of them.
+    """
+
     assumed_objects: tuple[ObjectNode, ...] = ()
     """
     The objects the instruction describes that the map does not show, with placeholder
@@ -493,7 +520,7 @@ class CommandGoal(NestedTupleJSONSerializer):
         """
         :param state: One moment of a planner.
         :return: The moment with the assumed objects and people in the belief, which is
-            all a planner reads.
+            all a planner reads. It forgets whom an earlier command described.
         """
         locations = frozenset(
             ObjectLocation(
@@ -506,7 +533,40 @@ class CommandGoal(NestedTupleJSONSerializer):
         return replace(
             state,
             believed_object_locations=state.believed_object_locations | locations,
-            believed_people=(*state.believed_people, *self.assumed_people),
+            believed_people=(
+                *(
+                    person
+                    for person in state.believed_people
+                    if isinstance(person.name, (GuestName, PersonName))
+                ),
+                *self.assumed_people,
+            ),
+        )
+
+    def without_hidden_people(self) -> CommandGoal:
+        """
+        :return: The goal as a planner may know it, which names nobody that the
+            instruction only describes.
+        """
+        return replace(
+            self,
+            stages=tuple(
+                tuple(atom.without_hidden_people() for atom in stage)
+                for stage in self.stages
+            ),
+        )
+
+    def has_person_described_by(self, *, other: CommandGoal) -> bool:
+        """
+        :param other: The goal of another command.
+        :return: Whether the words with which the other command describes a person also
+            fit a person of this one, so that a search could find either. A name fits
+            only one person.
+        """
+        return any(
+            words != person.name and words.casefold() in person.spoken_names
+            for person in self.assumed_people
+            for words in other.vocabulary.person_names
         )
 
     @staticmethod
@@ -525,11 +585,24 @@ class CommandGoal(NestedTupleJSONSerializer):
         :return: Whether the first stage of two held at some moment and the last stage
             holds in the final moment, which comes after every other.
         """
+        return any(
+            self.are_earlier_stages_reached(state=state) for state in states
+        ) and self.is_stage_reached(stage=self.stages[-1], state=states[-1])
+
+    def are_earlier_stages_reached(self, *, state: SymbolicState) -> bool:
+        """
+        :param state: One moment of an episode.
+        :return: Whether every stage before the last holds in that moment, and the last
+            one not yet if it has to come afterwards.
+        """
         *earlier_stages, last_stage = self.stages
+        if self.is_last_stage_afterwards and self.is_stage_reached(
+            stage=last_stage, state=state
+        ):
+            return False
         return all(
-            any(self.is_stage_reached(stage=stage, state=state) for state in states)
-            for stage in earlier_stages
-        ) and self.is_stage_reached(stage=last_stage, state=states[-1])
+            self.is_stage_reached(stage=stage, state=state) for stage in earlier_stages
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -947,15 +1020,15 @@ class CommandSearch:
         """
         return tuple(atom for stage in self.goal.stages for atom in stage)
 
-    @cached_property
-    def escort_actions(self) -> frozenset[PlanAction]:
+    def escort_goals(self, *, action: PlanAction) -> tuple[PersonEscortedGoal, ...]:
         """
-        Whether the command asks to follow, to guide, or both.
+        :param action: Whether to follow or to guide.
+        :return: Whom the command asks to escort that way, and where to.
         """
-        return frozenset(
-            atom.action
+        return tuple(
+            atom
             for atom in self.goal_atoms
-            if isinstance(atom, PersonEscortedGoal)
+            if isinstance(atom, PersonEscortedGoal) and atom.action is action
         )
 
     def find_objects_to_move(
@@ -1032,16 +1105,6 @@ class CommandSearch:
             - self.kept_open_identifiers
         )
 
-    def is_earlier_stage_reached(self, *, state: SymbolicState) -> bool:
-        """
-        :param state: One moment of the search.
-        :return: Whether every stage before the last holds in it.
-        """
-        return all(
-            self.goal.is_stage_reached(stage=stage, state=state)
-            for stage in self.goal.stages[:-1]
-        )
-
     def is_goal(self, *, node: SearchNode) -> bool:
         """
         :param node: A node of the search.
@@ -1081,7 +1144,7 @@ class CommandSearch:
         """
         start = SearchNode(
             state=self.start_state,
-            is_earlier_stage_reached=self.is_earlier_stage_reached(
+            is_earlier_stage_reached=self.goal.are_earlier_stages_reached(
                 state=self.start_state
             ),
         )
@@ -1118,7 +1181,7 @@ class CommandSearch:
                 successor = SearchNode(
                     state=outcome,
                     is_earlier_stage_reached=entry.node.is_earlier_stage_reached
-                    or self.is_earlier_stage_reached(state=outcome),
+                    or self.goal.are_earlier_stages_reached(state=outcome),
                 )
                 cost = entry.cost_so_far + 1
                 if cheapest_cost.get(successor, cost + 1) <= cost:
@@ -1178,7 +1241,7 @@ class AStarPlanner:
         for command in goal.commands:
             assumed_objects = (*assumed_objects, *command.assumed_objects)
             result = CommandSearch(
-                goal=command,
+                goal=command.without_hidden_people(),
                 engine=ActionTransitionEngine(
                     world_graph=replace(
                         self.world_graph,

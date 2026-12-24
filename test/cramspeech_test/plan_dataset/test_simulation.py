@@ -33,6 +33,7 @@ from cramspeech.plan_dataset.simulation import (
     SpokenRecord,
     SymbolicState,
     TruthOracle,
+    UnmappedLocation,
 )
 from cramspeech.planning_core.plan_language import (
     PersonFeature,
@@ -834,7 +835,13 @@ def test_words_that_fit_a_person(
             'follow(person="person wearing an orange coat")',
             lambda start: replace(
                 start,
+                robot_location=UnmappedLocation.WHERE_THE_PERSON_WENT,
                 person_beside_robot=GuestName.JANE,
+                people=update_person(
+                    state=start,
+                    name=GuestName.JANE,
+                    location_identifier=UnmappedLocation.WHERE_THE_PERSON_WENT,
+                ),
                 discovered_people=discovered(
                     words="person wearing an orange coat", found=(GuestName.JANE,)
                 ),

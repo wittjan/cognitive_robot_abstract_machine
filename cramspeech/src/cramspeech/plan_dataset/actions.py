@@ -26,6 +26,7 @@ from cramspeech.plan_dataset.simulation import (
     PersonState,
     SpokenRecord,
     SymbolicState,
+    UnmappedLocation,
 )
 from cramspeech.planning_core.plan_language import (
     AnswerQuestionStep,
@@ -865,7 +866,7 @@ class EscortRequest:
 class Escort(ABC):
     """
     Follows or guides the person where the robot stands, to the destination if the step
-    names one, with that person beside the robot.
+    names one and else to wherever the person goes, and stays beside that person.
     """
 
     @staticmethod
@@ -884,8 +885,10 @@ class Escort(ABC):
         person = engine.reach_person(state=state, words=step.person)
         if isinstance(person, FailureKind):
             return person
-        escorted = replace(
-            state,
+        destination = step.destination or UnmappedLocation.WHERE_THE_PERSON_WENT
+        return replace(
+            state.move_person(name=person.name, location_identifier=destination),
+            robot_location=destination,
             person_beside_robot=person.name,
             escort_log=(
                 *state.escort_log,
@@ -895,14 +898,6 @@ class Escort(ABC):
                     destination=step.destination,
                 ),
             ),
-        )
-        if step.destination is None:
-            return escorted
-        return replace(
-            escorted.move_person(
-                name=person.name, location_identifier=step.destination
-            ),
-            robot_location=step.destination,
         )
 
     @staticmethod

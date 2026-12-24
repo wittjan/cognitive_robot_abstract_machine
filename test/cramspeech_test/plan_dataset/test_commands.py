@@ -1469,11 +1469,11 @@ def test_described_person_is_looked_for_even_if_the_sentence_also_names_them(
 ) -> None:
     """
     Robin is the person raising their right arm, which only the truth knows, so a plan
-    that follows Robin still looks for the person it has to guide.
+    that talks to Robin still looks for the person it has to guide.
     """
     description = "person raising their right arm"
-    following = binding(
-        commands=bind(path=("meetPrsAtBeac", "followPrs")),
+    telling = binding(
+        commands=bind(path=("meetPrsAtBeac", "talkInfo")),
         mentions=frozenset({GuestName.ROBIN}),
     )
     guiding = binding(
@@ -1484,7 +1484,7 @@ def test_described_person_is_looked_for_even_if_the_sentence_also_names_them(
     steps = verified_plan(
         world_graph=command_world,
         state=command_state,
-        command=following.compose(second=guiding),
+        command=telling.compose(second=guiding),
     ).steps
 
     assert FindPersonStep(person=description) in steps
@@ -1568,6 +1568,39 @@ def test_nobody_is_escorted_to_a_place_the_sentence_does_not_send_them_to(
         assert [step for step in steps if isinstance(step, FollowStep)] == [
             FollowStep(person=GuestName.JANE, destination=None)
         ]
+
+
+def test_robot_drives_again_after_it_followed_someone_without_a_destination(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The robot follows Robin out of the kitchen to wherever Robin goes, so it first
+    drives back to the kitchen to count the people there.
+    """
+    following = binding(
+        commands=bind(path=("meetPrsAtBeac", "followPrs")),
+        mentions=frozenset({GuestName.ROBIN}),
+    )
+    counting = next(
+        command
+        for command in bind(path=("countPrsInRoom",))
+        if command.mentions.location_identifiers == {"kitchen_1"}
+    )
+
+    plan = AStarPlanner(world_graph=command_world).plan_instruction(
+        goal=InstructionGoal(commands=(following.goal, counting.goal)),
+        state=command_state,
+        allowed_identifiers=allowed_identifiers(
+            world_graph=command_world, state=command_state, command=following
+        ),
+    )
+
+    assert plan.commands[0].steps[-1] == FollowStep(
+        person=GuestName.ROBIN, destination=None
+    )
+    assert plan.commands[1].steps[0] == NavigateToLocationStep(location="kitchen_1")
 
 
 def test_drawn_plans_name_everyone_the_sentence_names(

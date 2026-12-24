@@ -622,6 +622,17 @@ class SpokenRecord:
     """
 
 
+class UnmappedLocation(StrEnum):
+    """
+    Where the robot is when it is at no room or place that a plan can name.
+    """
+
+    WHERE_THE_PERSON_WENT = "where the person went"
+    """
+    The robot followed a person without being told where to, and is with them.
+    """
+
+
 @dataclass(frozen=True, kw_only=True)
 class SymbolicState:
     """
@@ -631,7 +642,7 @@ class SymbolicState:
 
     robot_location: str
     """
-    The room or place the robot is at.
+    The room or place the robot is at, or one of :class:`UnmappedLocation`.
     """
 
     held_object_identifier: str | None = None

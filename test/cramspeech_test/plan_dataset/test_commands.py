@@ -17,6 +17,7 @@ from cramspeech.plan_dataset.command_binder import (
     BoundCommand,
     ChoiceBalance,
     CommandBinder,
+    CommandComposition,
     CommandRequirements,
     DrawnInstruction,
     InstructionDrawer,
@@ -206,7 +207,7 @@ def allowed_identifiers(
                 for identifier in (state.held_object_identifier,)
                 if identifier is not None
             ),
-            *command.goal.vocabulary.person_names,
+            *command.mentions.person_names,
         }
     )
 
@@ -1116,7 +1117,7 @@ def test_composed_command_is_planned_as_one_and_reaches_both_goals(
 ) -> None:
     """
     Opening the fridge and answering the operator are merged, so that the plan has one
-    command that does both, and a command of two stages cannot be merged.
+    command that does both, and a command of two stages has an order of its own.
     """
     binder = CommandBinder(
         catalog=catalog,
@@ -1141,7 +1142,12 @@ def test_composed_command_is_planned_as_one_and_reaches_both_goals(
     assert len(plan.commands) == 1
     assert {OpenStep, AnswerQuestionStep} <= {type(step) for step in plan.steps}
     assert composed.sentence == f"{opening.sentence} and {answering.sentence}"
-    assert meeting.compose(second=answering) is None
+    assert (
+        meeting.compose(
+            second=answering, any_order_pattern=catalog.any_order_patterns[0]
+        )
+        is None
+    )
 
 
 def test_composed_command_with_a_drive_is_done_in_the_order_it_is_said(
@@ -1175,6 +1181,193 @@ def test_composed_command_with_a_drive_is_done_in_the_order_it_is_said(
             ).steps
             == steps
         )
+
+
+@pytest.fixture
+def distant_errands(
+    bind: Callable[..., list[BoundCommand]],
+) -> tuple[BoundCommand, BoundCommand]:
+    """
+    :return: To take something to the operator, and to answer the question of the
+        operator, which saves a drive if the robot does it in between.
+    """
+    fetching = bind(path=("bringMeObj",))[0]
+    answering = bind(path=("answerMyQuestion",))[0]
+    return answering, fetching
+
+
+def test_first_command_is_finished_before_the_robot_starts_with_the_second(
+    distant_errands: tuple[BoundCommand, BoundCommand],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The plan of two commands in the spoken order is the shortest plan of the first, and
+    then the shortest of the second from there.
+    """
+    answering, fetching = distant_errands
+    alone = verified_plan(
+        world_graph=command_world, state=command_state, command=answering
+    )
+    composed = verified_plan(
+        world_graph=command_world,
+        state=command_state,
+        command=answering.compose(second=fetching),
+    )
+
+    assert composed.steps[: len(alone.steps)] == alone.steps
+    assert isinstance(composed.steps[-1], GiveStep)
+
+
+def test_commands_without_an_order_are_interleaved_where_that_is_shorter(
+    distant_errands: tuple[BoundCommand, BoundCommand],
+    catalog: CommandCatalog,
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The sentence says that the order does not matter, so the robot drives to the
+    operator only once.
+    """
+    answering, fetching = distant_errands
+    [pattern, *_] = catalog.any_order_patterns
+    composed = answering.compose(second=fetching, any_order_pattern=pattern)
+    plan = verified_plan(
+        world_graph=command_world, state=command_state, command=composed
+    )
+    ordered_length = len(
+        verified_plan(
+            world_graph=command_world,
+            state=command_state,
+            command=answering.compose(second=fetching),
+        ).steps
+    )
+
+    assert composed.sentence == pattern.format(
+        first=answering.sentence, second=fetching.sentence
+    )
+    assert len(plan.steps) < ordered_length
+
+
+def test_plan_in_the_wrong_order_does_not_reach_the_goal(
+    distant_errands: tuple[BoundCommand, BoundCommand],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The plan does what the sentence asks for, but the second command first.
+    """
+    answering, fetching = distant_errands
+
+    for first, second in ((answering, fetching), (fetching, answering)):
+        swapped = verified_plan(
+            world_graph=command_world,
+            state=command_state,
+            command=second.compose(second=first),
+        )
+        report = PlanVerifier(world_graph=command_world).verify_plan(
+            plan_text=swapped.to_python_text(),
+            goal=InstructionGoal(commands=(first.compose(second=second).goal,)),
+            state=command_state,
+            allowed_identifiers=allowed_identifiers(
+                world_graph=command_world, state=command_state, command=first
+            ),
+        )
+
+        assert not report.is_goal_reached
+
+
+def test_order_is_not_left_open_where_one_deed_would_do_for_both(
+    bind: Callable[..., list[BoundCommand]],
+    catalog: CommandCatalog,
+) -> None:
+    """
+    Two counts have one result to tell each, which the robot could mistake for one.
+    """
+    counting = bind(path=("countPrsInRoom",))[0]
+    [pattern, *_] = catalog.any_order_patterns
+
+    assert counting.compose(second=counting, any_order_pattern=pattern) is None
+
+
+def test_result_is_said_again_for_a_later_command(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    Two counts may give the same number, and the operator hears it for each of them.
+    """
+    counting = bind(path=("countPrsInRoom",))[0]
+    goal = InstructionGoal(commands=(counting.goal, counting.goal))
+    identifiers = allowed_identifiers(
+        world_graph=command_world, state=command_state, command=counting
+    )
+
+    plan = AStarPlanner(world_graph=command_world).plan_instruction(
+        goal=goal, state=command_state, allowed_identifiers=identifiers
+    )
+    report = PlanVerifier(world_graph=command_world).verify_plan(
+        plan_text=plan.to_python_text(),
+        goal=goal,
+        state=command_state,
+        allowed_identifiers=identifiers,
+    )
+
+    assert [
+        sum(isinstance(step, SayStep) for step in command.steps)
+        for command in plan.commands
+    ] == [1, 1]
+    assert report.is_goal_reached
+
+
+def test_command_that_is_already_done_has_no_plan(
+    bind: Callable[..., list[BoundCommand]],
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    An instruction that asks for the same drive twice leaves nothing to do for the
+    second.
+    """
+    going = bind(path=("goToPlace",))[0]
+
+    assert (
+        AStarPlanner(world_graph=command_world).plan_instruction(
+            goal=InstructionGoal(commands=(going.goal, going.goal)),
+            state=command_state,
+            allowed_identifiers=allowed_identifiers(
+                world_graph=command_world, state=command_state, command=going
+            ),
+        )
+        is None
+    )
+
+
+def test_part_that_an_earlier_command_finished_leaves_the_instruction_without_a_plan(
+    distant_errands: tuple[BoundCommand, BoundCommand],
+    catalog: CommandCatalog,
+    command_world: WorldGraph,
+    command_state: SymbolicState,
+) -> None:
+    """
+    The operator has the object already when the second command asks for it again, and
+    the question that is left does not make up for that.
+    """
+    answering, fetching = distant_errands
+    [pattern, *_] = catalog.any_order_patterns
+    again = answering.compose(second=fetching, any_order_pattern=pattern)
+
+    assert (
+        AStarPlanner(world_graph=command_world).plan_instruction(
+            goal=InstructionGoal(commands=(fetching.goal, again.goal)),
+            state=command_state,
+            allowed_identifiers=allowed_identifiers(
+                world_graph=command_world, state=command_state, command=again
+            ),
+        )
+        is None
+    )
 
 
 # %% containers and rooms of one kind
@@ -1792,11 +1985,12 @@ def test_described_person_is_looked_for_even_if_the_sentence_also_names_them(
     ]
 
 
-def test_commands_whose_people_the_same_words_fit_are_not_merged(
+def test_order_is_not_left_open_where_the_same_words_fit_the_people_of_both(
     bind: Callable[..., list[BoundCommand]],
+    catalog: CommandCatalog,
 ) -> None:
     """
-    A search for just any person would also find the person a merged command describes,
+    A search for just any person would also find the person the other command describes,
     while a name fits only one person.
     """
     asking = bind(path=("tellPrsInfoInLoc",))[0]
@@ -1806,9 +2000,12 @@ def test_commands_whose_people_the_same_words_fit_are_not_merged(
         mentions=frozenset({GuestName.ROBIN}),
     )
 
-    assert describing.compose(second=asking) is None
-    assert asking.compose(second=describing) is None
-    assert meeting.compose(second=meeting) is not None
+    answering = bind(path=("answerMyQuestion",))[0]
+    [pattern, *_] = catalog.any_order_patterns
+
+    assert describing.compose(second=asking, any_order_pattern=pattern) is None
+    assert asking.compose(second=describing, any_order_pattern=pattern) is None
+    assert meeting.compose(second=answering, any_order_pattern=pattern) is not None
 
 
 def test_described_person_of_a_later_command_is_looked_for_again(
@@ -1911,7 +2108,12 @@ def test_drawn_plans_name_everyone_the_sentence_names(
     merged.
     """
     drawer = InstructionDrawer(
-        catalog=catalog, random_number_generator=Random(1), composed_share=0.5
+        catalog=catalog,
+        random_number_generator=Random(1),
+        composition_shares={
+            composition: 1 / len(CommandComposition)
+            for composition in CommandComposition
+        },
     )
     instructions = draw_instructions(drawer=drawer, world_graph=command_world, count=60)
 
@@ -1920,5 +2122,6 @@ def test_drawn_plans_name_everyone_the_sentence_names(
         assert all(
             f'"{name}"' in plan_text
             for goal in instruction.goal.commands
-            for name in goal.vocabulary.person_names
+            for part in goal.parts
+            for name in part.vocabulary.person_names
         )

@@ -23,6 +23,7 @@ from typing_extensions import Any, Iterable, Iterator, Self, Sequence
 
 from cramspeech.plan_dataset.command_binder import (
     ChoiceBalance,
+    CommandComposition,
     DrawnInstruction,
     InstructionDrawer,
     UtteranceStyle,
@@ -493,6 +494,11 @@ class SplitSummary:
     How many episodes each query strategy gave.
     """
 
+    composition_counts: dict[CommandComposition, int]
+    """
+    How many commands ask for one thing, or for two in the spoken or in any order.
+    """
+
     query_counts: dict[int, int]
     """
     How many episodes asked a number of queries, the mistakes not counted.
@@ -535,6 +541,13 @@ class SplitSummary:
             ),
             strategy_counts=dict(
                 Counter(episode.query_strategy for episode in episodes)
+            ),
+            composition_counts=dict(
+                Counter(
+                    composition
+                    for episode in episodes
+                    for composition in episode.drawn_instruction.compositions
+                )
             ),
             query_counts=dict(
                 sorted(

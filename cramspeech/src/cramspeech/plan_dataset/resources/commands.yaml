@@ -388,6 +388,13 @@ polite_requests:
   - "Do me a favor and {command}."
   - "Your task is to {command}."
 
+# What asks for two commands without an order. The robot does "{first} and {second}" in the
+# order it is said, and these in whichever order is shortest.
+any_order_patterns:
+  - "{first} and {second} in any order"
+  - "{first} and {second} in whatever order"
+  - "{first} and {second} in whichever order is quicker"
+
 # What joins the commands of an instruction. The official style keeps its connector.
 official_connector: ", then "
 connectors: [", then ", ", and then "]

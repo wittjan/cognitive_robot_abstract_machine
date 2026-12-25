@@ -280,7 +280,7 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
   (250, the two CRAM maps), each as `<split>.jsonl`, and the frozen `benchmark.jsonl`: 200
   episodes in validation houses of its own and 50 on the CRAM maps. `manifest.json` holds, per
   split, the SHA-256 digest of the file and counts of episodes, distinct sentences, command
-  families, situations, styles, query strategies and queries.
+  families, compositions, situations, styles, query strategies and queries.
 - A query uses only words the model has read: the instruction, the robot location and the
   answers so far, or the fixed capabilities of a place. A refusal comes after the planner looked.
 - The queries first ask for every object, room and place the instruction names, in its order and
@@ -291,6 +291,13 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
   says which furniture is worth a look. It also asks which of several objects *the* object is, and
   where to put something away. If the operator does not know either, it says that it did not find
   the object.
+- The robot does commands in the order they are said, also the two of "A and B": it finishes A
+  before it starts with B. About one command in twenty says that the order does not matter, such
+  as "A and B in any order". Only there the plan takes the shortest order and may interleave the
+  two. `any_order_patterns` in `commands.yaml` holds the wordings, `composition_shares` of
+  `InstructionDrawer` the shares.
+- No command of an instruction is already done when its turn comes, and the robot says or answers
+  something again if a later command asks for it again.
 - `PlanChecker` checks a plan on the map before it runs: `possible`, `not_possible` with the step
   and the reason, or `unknown` if the plan looks for something the map lacks.
 - A plan goes to the operator before it hands over or says anything to them, since nothing tells

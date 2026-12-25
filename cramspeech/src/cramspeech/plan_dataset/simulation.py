@@ -753,6 +753,21 @@ class SymbolicState:
     The places that open and that the robot has looked into.
     """
 
+    def drop_deeds_until(self, *, moment: SymbolicState) -> SymbolicState:
+        """
+        :param moment: This moment or an earlier one of the same episode.
+        :return: This moment without what the robot had said, asked, answered and found
+            out and whom it had escorted by then.
+        """
+        return replace(
+            self,
+            speech_log=self.speech_log[len(moment.speech_log) :],
+            escort_log=self.escort_log[len(moment.escort_log) :],
+            found_out_log=self.found_out_log[len(moment.found_out_log) :],
+            answered_people=self.answered_people[len(moment.answered_people) :],
+            asked_questions=self.asked_questions[len(moment.asked_questions) :],
+        )
+
     @cached_property
     def object_places(self) -> dict[str, ObjectLocation]:
         """

@@ -56,7 +56,6 @@ from cramspeech.plan_dataset.planner import (
     NestedTupleJSONSerializer,
     ObjectMovedGoal,
     PlanExecution,
-    RobotAtGoal,
 )
 from cramspeech.plan_dataset.simulation import (
     BeliefOracle,
@@ -130,41 +129,31 @@ class BoundCommand:
     What the operator says if the robot asks a question about the command.
     """
 
-    def compose(self, *, second: BoundCommand) -> BoundCommand | None:
+    def compose(
+        self, *, second: BoundCommand, any_order_pattern: str | None = None
+    ) -> BoundCommand | None:
         """
         :param second: The command the operator says after this one.
+        :param any_order_pattern: How the operator asks for both without an order, or
+            none if the robot finishes this command before it starts with the second.
         :return: The command that asks for both, whose path lists the paths of both, or
-            none if either has two stages or takes several attempts, or the words for a person of one also fit a
-            person of the other. Both are done in any order, unless one only asks the
-            robot to go somewhere.
+            none if either takes several attempts or :meth:`CommandGoal.merge_with` finds
+            no goal without an order.
         """
-        if (
-            len(self.goal.stages) > 1
-            or len(second.goal.stages) > 1
-            or self.goal.earlier_attempts
-            or second.goal.earlier_attempts
-            or self.goal.has_person_described_by(other=second.goal)
-            or second.goal.has_person_described_by(other=self.goal)
-        ):
+        if self.goal.earlier_attempts or second.goal.earlier_attempts:
             return None
-        stages = (*self.goal.stages, *second.goal.stages)
-        if not any(isinstance(atom, RobotAtGoal) for stage in stages for atom in stage):
-            stages = (tuple(atom for stage in stages for atom in stage),)
+        goal = (
+            self.goal.append_part(part=second.goal)
+            if any_order_pattern is None
+            else self.goal.merge_with(other=second.goal)
+        )
+        if goal is None:
+            return None
+        pattern = any_order_pattern or "{first} and {second}"
         return BoundCommand(
             path=(*self.path, *second.path),
-            sentence=f"{self.sentence} and {second.sentence}",
-            goal=CommandGoal(
-                stages=stages,
-                assumed_objects=(
-                    *self.goal.assumed_objects,
-                    *second.goal.assumed_objects,
-                ),
-                assumed_people=(
-                    *self.goal.assumed_people,
-                    *second.goal.assumed_people,
-                ),
-                vocabulary=self.goal.vocabulary.union(other=second.goal.vocabulary),
-            ),
+            sentence=pattern.format(first=self.sentence, second=second.sentence),
+            goal=goal,
             needs_world_query=self.needs_world_query or second.needs_world_query,
             mentions=self.mentions.union(other=second.mentions),
             stands_alone=self.stands_alone or second.stands_alone,
@@ -473,7 +462,12 @@ class CommandBinder:
                     for identifier in (self.state.held_object_identifier,)
                     if identifier is not None
                 ),
-                *(name for goal in goals for name in goal.vocabulary.person_names),
+                *(
+                    name
+                    for goal in goals
+                    for part in goal.parts
+                    for name in part.vocabulary.person_names
+                ),
             }
         )
 
@@ -1073,6 +1067,28 @@ class ChoiceBalance(Generic[ChoiceType], SubClassSafeGeneric):
 
 
 # %% stream
+class CommandComposition(StrEnum):
+    """
+    Whether a command asks for one thing or for two, and in which order.
+    """
+
+    SINGLE = "single"
+    """
+    One thing.
+    """
+
+    SPOKEN_ORDER = "spoken_order"
+    """
+    Two things, which the robot does in the order they are said.
+    """
+
+    ANY_ORDER = "any_order"
+    """
+    Two things, of which the sentence says that their order does not matter, so that the
+    robot may interleave them.
+    """
+
+
 @dataclass(frozen=True, kw_only=True)
 class CommandRequirements:
     """
@@ -1086,7 +1102,8 @@ class CommandRequirements:
 
     is_single_stage: bool
     """
-    Whether the command has to have one stage, so that it can be composed.
+    Whether the command has to have one stage, so that its order with another one can be
+    left open.
     """
 
     is_query_free: bool
@@ -1205,9 +1222,9 @@ class DrawnInstruction(NestedTupleJSONSerializer):
     The path of every command, with a composed command counted by both of its paths.
     """
 
-    composed_command_count: int
+    compositions: tuple[CommandComposition, ...]
     """
-    How many of the commands merge two commands.
+    What each command of the goal is made of.
     """
 
     needs_world_query: bool
@@ -1290,15 +1307,21 @@ class InstructionDrawer:
     have taken all the few sentences there are.
     """
 
-    composed_share: float = 0.15
-    """
-    The share of commands that merge two commands.
-    """
-
     maximum_expanded_states: int = 20000
     """
     How many nodes the search for the plan of one command expands before the draw is
     given up.
+    """
+
+    composition_shares: dict[CommandComposition, float] = field(
+        default_factory=lambda: {
+            CommandComposition.SINGLE: 0.80,
+            CommandComposition.SPOKEN_ORDER: 0.15,
+            CommandComposition.ANY_ORDER: 0.05,
+        }
+    )
+    """
+    The share of commands of each composition.
     """
 
     family_shares: dict[CommandFamily, float] = field(
@@ -1349,13 +1372,11 @@ class InstructionDrawer:
         )
 
     @cached_property
-    def composition_balance(self) -> ChoiceBalance[bool]:
+    def composition_balance(self) -> ChoiceBalance[CommandComposition]:
         """
-        How often a command merged two commands.
+        How often each composition was drawn.
         """
-        return ChoiceBalance(
-            shares={True: self.composed_share, False: 1 - self.composed_share}
-        )
+        return ChoiceBalance(shares=self.composition_shares)
 
     @cached_property
     def command_count_balance(self) -> ChoiceBalance[int]:
@@ -1411,7 +1432,7 @@ class InstructionDrawer:
             uses_everyday_words=style is not UtteranceStyle.OFFICIAL,
         )
         compositions = (
-            (False,) * self.random_number_generator.choice((1, 2))
+            (CommandComposition.SINGLE,) * self.random_number_generator.choice((1, 2))
             if is_query_free
             else self.choose_compositions(
                 command_count=self.command_count_balance.choose_rarest(
@@ -1431,7 +1452,7 @@ class InstructionDrawer:
                 used_paths=frozenset(),
                 is_single_stage=False,
                 is_query_free=is_query_free,
-                allows_stand_alone=compositions == (False,)
+                allows_stand_alone=compositions == (CommandComposition.SINGLE,)
                 and style is not UtteranceStyle.POLITE,
                 required_mentions=frozenset() if hand_is_occupied else situation_names,
                 forbidden_object_names=(
@@ -1444,16 +1465,18 @@ class InstructionDrawer:
         )
         if command_groups is None:
             return None
+        if hand_is_occupied:
+            [first_command, *joined_commands], *later_groups = command_groups
+            released = first_command.allow_releasing(
+                object_identifier=situation.changed_identifier
+            )
+            command_groups = ((released, *joined_commands), *later_groups)
         commands = [
-            group[0] if len(group) == 1 else group[0].compose(second=group[1])
-            for group in command_groups
+            self.compose_group(group=group, composition=composition)
+            for group, composition in zip(command_groups, compositions)
         ]
         if None in commands:
             return None
-        if hand_is_occupied:
-            commands[0] = commands[0].allow_releasing(
-                object_identifier=situation.changed_identifier
-            )
         goal = InstructionGoal(commands=tuple(command.goal for command in commands))
         operator_answer = "".join(command.operator_answer for command in commands)
         allowed_identifiers = binder.allowed_identifiers(goals=goal.commands)
@@ -1480,9 +1503,28 @@ class InstructionDrawer:
             situation_kind=situation.kind,
             style=style,
             command_paths=paths,
-            composed_command_count=sum(len(group) == 2 for group in command_groups),
+            compositions=compositions,
             needs_world_query=any(command.needs_world_query for command in commands),
             command_mentions=tuple(command.mentions for command in commands),
+        )
+
+    def compose_group(
+        self, *, group: tuple[BoundCommand, ...], composition: CommandComposition
+    ) -> BoundCommand | None:
+        """
+        :param group: The one or two commands of :meth:`bind_command_group`.
+        :param composition: What the command is made of.
+        :return: The command they make, or none if they cannot be composed.
+        """
+        if composition is CommandComposition.SINGLE:
+            return group[0]
+        return group[0].compose(
+            second=group[1],
+            any_order_pattern=(
+                self.random_number_generator.choice(self.catalog.any_order_patterns)
+                if composition is CommandComposition.ANY_ORDER
+                else None
+            ),
         )
 
     def situation_mentions(
@@ -1561,18 +1603,16 @@ class InstructionDrawer:
 
         :param drawn_instruction: An instruction of :meth:`draw` that the dataset keeps.
         """
-        command_count = len(drawn_instruction.goal.commands)
-        composed_count = drawn_instruction.composed_command_count
         self.situation_balance.record_choice(choice=drawn_instruction.situation_kind)
-        self.command_count_balance.record_choice(choice=command_count)
+        self.command_count_balance.record_choice(
+            choice=len(drawn_instruction.goal.commands)
+        )
         self.style_balance.record_choice(choice=drawn_instruction.style)
         self.query_free_balance.record_choice(
             choice=not drawn_instruction.needs_world_query
         )
-        for is_composed in (True,) * composed_count + (False,) * (
-            command_count - composed_count
-        ):
-            self.composition_balance.record_choice(choice=is_composed)
+        for composition in drawn_instruction.compositions:
+            self.composition_balance.record_choice(choice=composition)
         for path in drawn_instruction.command_paths:
             self.path_balance.record_choice(choice=path)
 
@@ -1622,13 +1662,13 @@ class InstructionDrawer:
 
     def choose_compositions(
         self, *, command_count: int, is_first_single: bool
-    ) -> tuple[bool, ...]:
+    ) -> tuple[CommandComposition, ...]:
         """
         :param command_count: How many commands the instruction has.
-        :param is_first_single: Whether the first command merges with no other, since it
+        :param is_first_single: Whether the first command asks for one thing, since it
             may take several attempts.
-        :return: Whether each command merges two commands, each chosen as if the ones
-            before it were already kept.
+        :return: What each command is made of, each chosen as if the ones before it were
+            already kept.
         """
         planned = replace(
             self.composition_balance,
@@ -1636,35 +1676,37 @@ class InstructionDrawer:
         )
         compositions = []
         for index in range(command_count):
-            is_composed = not (
-                index == 0 and is_first_single
-            ) and planned.choose_rarest(
-                random_number_generator=self.random_number_generator
+            composition = (
+                CommandComposition.SINGLE
+                if index == 0 and is_first_single
+                else planned.choose_rarest(
+                    random_number_generator=self.random_number_generator
+                )
             )
-            planned.record_choice(choice=is_composed)
-            compositions.append(is_composed)
+            planned.record_choice(choice=composition)
+            compositions.append(composition)
         return tuple(compositions)
 
     def bind_command_groups(
         self,
         *,
         binder: CommandBinder,
-        compositions: tuple[bool, ...],
+        compositions: tuple[CommandComposition, ...],
         requirements: CommandRequirements,
     ) -> tuple[tuple[BoundCommand, ...], ...] | None:
         """
         :param binder: Binds the commands of the instruction.
-        :param compositions: Whether each command merges two commands.
+        :param compositions: What each command is made of.
         :param requirements: What the commands are like, of which the later commands
             meet only :meth:`CommandRequirements.drop_first_command_rules`.
         :return: For each command the one or two commands it is made of, or none if some
             command has no path that binds.
         """
         groups: list[tuple[BoundCommand, ...]] = []
-        for is_composed in compositions:
+        for composition in compositions:
             group = self.bind_command_group(
                 binder=binder,
-                is_composed=is_composed,
+                composition=composition,
                 requirements=replace(
                     requirements.drop_first_command_rules() if groups else requirements,
                     used_paths=frozenset(
@@ -1686,17 +1728,18 @@ class InstructionDrawer:
         self,
         *,
         binder: CommandBinder,
-        is_composed: bool,
+        composition: CommandComposition,
         requirements: CommandRequirements,
     ) -> tuple[BoundCommand, ...] | None:
         """
         :param binder: Binds the commands of the instruction.
-        :param is_composed: Whether the command merges two commands.
+        :param composition: What the command is made of.
         :param requirements: What the commands are like, whose used paths are those of the
             earlier commands.
-        :return: The command, or the two single-stage commands that are composed into
-            one, or none if some path is missing that binds.
+        :return: The command, or the two commands that are composed into one, or none if
+            some path is missing that binds.
         """
+        is_composed = composition is not CommandComposition.SINGLE
         group: list[BoundCommand] = []
         while len(group) < (2 if is_composed else 1):
             command = self.bind_next_command(
@@ -1705,7 +1748,7 @@ class InstructionDrawer:
                     requirements.drop_first_command_rules() if group else requirements,
                     used_paths=requirements.used_paths
                     | {earlier.path for earlier in group},
-                    is_single_stage=is_composed,
+                    is_single_stage=composition is CommandComposition.ANY_ORDER,
                     is_single_attempt=is_composed or requirements.is_single_attempt,
                 ),
             )

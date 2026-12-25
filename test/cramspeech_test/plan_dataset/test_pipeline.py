@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from typing_extensions import Iterator
 from cramspeech.plan_dataset.command_binder import (
+    CommandComposition,
     DrawnInstruction,
     UtteranceStyle,
 )
@@ -310,7 +311,7 @@ def drawn_instruction_of(
         situation_kind=situation_kind,
         style=UtteranceStyle.OFFICIAL,
         command_paths=(),
-        composed_command_count=0,
+        compositions=(CommandComposition.SINGLE,),
         needs_world_query=True,
         command_mentions=(CommandVocabulary(),),
     )

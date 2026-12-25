@@ -104,6 +104,30 @@ class GoalAtom(ABC):
         :return: Whether the fact holds in that moment.
         """
 
+    @classproperty
+    def is_lasting(cls) -> bool:
+        """
+        Whether the fact is about the household, so that it has to hold still when the
+        robot is done with everything the sentence asks for.
+        """
+        return False
+
+    def overlaps(self, *, other: GoalAtom) -> bool:
+        """
+        :param other: A fact that another command asks for.
+        :return: Whether the robot could reach both facts by doing one thing once.
+        """
+        return type(self) is type(other) and all(
+            mine is None
+            or theirs is None
+            or (
+                not mine.isdisjoint(theirs)
+                if isinstance(mine, frozenset)
+                else mine == theirs
+            )
+            for mine, theirs in zip(vars(self).values(), vars(other).values())
+        )
+
     def without_hidden_people(self) -> Self:
         """
         :return: The fact as a planner may know it, which names nobody that the
@@ -216,6 +240,10 @@ class ObjectMovedGoal(GoalAtom, ABC):
     The objects that count.
     """
 
+    @classproperty
+    def is_lasting(cls) -> bool:
+        return True
+
     def minimum_remaining_steps(self, *, state: SymbolicState) -> int:
         """
         Differs from :meth:`GoalAtom.minimum_remaining_steps` in counting the pick up
@@ -274,6 +302,10 @@ class ContainerStateGoal(GoalAtom):
     """
     Whether the container has to stand open.
     """
+
+    @classproperty
+    def is_lasting(cls) -> bool:
+        return True
 
     def is_reached(self, *, state: SymbolicState) -> bool:
         return (self.container_identifier in state.open_containers) == self.is_open
@@ -527,6 +559,19 @@ class CommandGoal(NestedTupleJSONSerializer):
     the goal where the object turns out not to be, or to ask the operator.
     """
 
+    first_part: CommandGoal | None = None
+    """
+    What the sentence asks for before it in the same command, which the robot finishes
+    before it starts with the rest, or none if the command has one part.
+    """
+
+    @property
+    def parts(self) -> tuple[CommandGoal, ...]:
+        """
+        The parts of the command in the order the robot does them.
+        """
+        return (*(() if self.first_part is None else self.first_part.parts), self)
+
     @property
     def asks_question(self) -> bool:
         """
@@ -596,6 +641,60 @@ class CommandGoal(NestedTupleJSONSerializer):
             ),
         )
 
+    def has_finished_fact(self, *, state: SymbolicState) -> bool:
+        """
+        :param state: The moment before the robot starts with the last part.
+        :return: Whether the household is already as the last part asks in some respect,
+            not counting what the first part changed for good.
+        """
+        kept = () if self.first_part is None else self.first_part.stages[-1]
+        return any(
+            atom.is_lasting and atom not in kept and atom.is_reached(state=state)
+            for atom in self.stages[-1]
+        )
+
+    def append_part(self, *, part: CommandGoal) -> CommandGoal:
+        """
+        :param part: What the sentence asks for next, which has one part.
+        :return: The goal of the command that asks for this first and then for the part,
+            and in the end still for what this one changes in the household.
+        """
+        *earlier_stages, last_stage = part.stages
+        lasting = tuple(atom for atom in self.stages[-1] if atom.is_lasting)
+        return replace(
+            part,
+            stages=(*earlier_stages, (*last_stage, *lasting)),
+            first_part=self,
+        )
+
+    def merge_with(self, *, other: CommandGoal) -> CommandGoal | None:
+        """
+        :param other: What the sentence asks for besides this one.
+        :return: The goal to do both in whichever order is shortest, or none if one of
+            them has an order of its own, the robot could do both by doing one thing
+            once, or the words for a person of one also fit a person of the other.
+        """
+        if len(self.stages) > 1 or len(other.stages) > 1:
+            return None
+        [facts], [other_facts] = self.stages, other.stages
+        if (
+            any(isinstance(atom, RobotAtGoal) for atom in (*facts, *other_facts))
+            or any(
+                atom.overlaps(other=other_atom)
+                for atom in facts
+                for other_atom in other_facts
+            )
+            or self.has_person_described_by(other=other)
+            or other.has_person_described_by(other=self)
+        ):
+            return None
+        return CommandGoal(
+            stages=((*facts, *other_facts),),
+            assumed_objects=(*self.assumed_objects, *other.assumed_objects),
+            assumed_people=(*self.assumed_people, *other.assumed_people),
+            vocabulary=self.vocabulary.union(other=other.vocabulary),
+        )
+
     def has_person_described_by(self, *, other: CommandGoal) -> bool:
         """
         :param other: The goal of another command.
@@ -622,12 +721,52 @@ class CommandGoal(NestedTupleJSONSerializer):
         """
         :param states: The moment before the first step of the command, then the moment
             after each step.
-        :return: Whether the first stage of two held at some moment and the last stage
-            holds in the final moment, which comes after every other.
+        :return: Whether the first part was finished before the rest began, and then the
+            first stage of two held at some moment and the last stage holds in the final
+            moment, which comes after every other.
         """
+        if self.first_part is not None:
+            finished_count = self.first_part.count_states_until_reached(states=states)
+            if finished_count is None or self.is_object_moved_early(
+                states=states[:finished_count]
+            ):
+                return False
+            states = states[finished_count - 1 :]
+        states = tuple(state.drop_deeds_until(moment=states[0]) for state in states)
         return any(
             self.are_earlier_stages_reached(state=state) for state in states
         ) and self.is_stage_reached(stage=self.stages[-1], state=states[-1])
+
+    def count_states_until_reached(
+        self, *, states: tuple[SymbolicState, ...]
+    ) -> int | None:
+        """
+        :param states: The moments :meth:`is_reached_by` takes.
+        :return: How many moments pass until the goal is reached for the first time, that
+            one included, or none if it never is.
+        """
+        return next(
+            (
+                count
+                for count in range(1, len(states) + 1)
+                if self.is_reached_by(states=states[:count])
+            ),
+            None,
+        )
+
+    def is_object_moved_early(self, *, states: tuple[SymbolicState, ...]) -> bool:
+        """
+        :param states: The moments until the first part was finished, that one included.
+        :return: Whether the robot moved an object of the last part to its goal before it
+            finished the first part.
+        """
+        return any(
+            isinstance(atom, ObjectMovedGoal)
+            and atom not in self.first_part.stages[-1]
+            and not atom.is_reached(state=states[0])
+            and any(atom.is_reached(state=state) for state in states[:-1])
+            for atom in self.stages[-1]
+        )
 
     def are_earlier_stages_reached(self, *, state: SymbolicState) -> bool:
         """
@@ -675,7 +814,8 @@ class InstructionGoal:
         return frozenset(
             atom.container_identifier
             for command in self.commands
-            for stage in command.stages
+            for part in command.parts
+            for stage in part.stages
             for atom in stage
             if isinstance(atom, ContainerStateGoal) and atom.is_open
         )
@@ -900,6 +1040,7 @@ class PlanExecution:
                     )
             self.finished_states.append(self.unfinished_states)
             self.unfinished_states = ()
+            self.state = self.state.drop_deeds_until(moment=self.state)
         return PlanResponse(result=PlanResult.DONE)
 
     def describe_failure(self, *, step: PlanStep) -> PlanResponse:
@@ -1472,33 +1613,41 @@ class AStarPlanner:
             included.
         :param left_open_identifiers: The containers the first command has to close
             because an earlier plan left them open.
-        :return: The shortest plan of each command, each starting where the one before
-            ended, or none if some command has no plan within the limit.
+        :return: The shortest plan of each part of each command, each starting where the
+            one before ended, or none if some part has no plan within the limit or
+            asks for something that is already done.
         """
         current = state
         assumed_objects: tuple[ObjectNode, ...] = ()
         command_plans = []
-        for index, command in enumerate(goal.commands):
-            assumed_objects = (*assumed_objects, *command.assumed_objects)
-            result = CommandSearch(
-                goal=command.without_hidden_people(),
-                engine=ActionTransitionEngine(
-                    world_graph=replace(
-                        self.world_graph,
-                        objects=(*self.world_graph.objects, *assumed_objects),
+        for command in goal.commands:
+            steps: tuple[PlanStep, ...] = ()
+            for part in command.parts:
+                if part.has_finished_fact(state=current):
+                    return None
+                assumed_objects = (*assumed_objects, *part.assumed_objects)
+                result = CommandSearch(
+                    goal=part.without_hidden_people(),
+                    engine=ActionTransitionEngine(
+                        world_graph=replace(
+                            self.world_graph,
+                            objects=(*self.world_graph.objects, *assumed_objects),
+                        ),
+                        oracle=BeliefOracle(),
                     ),
-                    oracle=BeliefOracle(),
-                ),
-                start_state=command.add_assumptions(state=current),
-                allowed_identifiers=allowed_identifiers,
-                kept_open_identifiers=goal.kept_open_container_identifiers,
-                left_open_identifiers=(frozenset() if index else left_open_identifiers),
-                maximum_expanded_states=self.maximum_expanded_states,
-            ).find_plan()
-            if result is None:
-                return None
-            command_plans.append(result.plan)
-            current = result.final_state
+                    start_state=part.add_assumptions(state=current),
+                    allowed_identifiers=allowed_identifiers,
+                    kept_open_identifiers=goal.kept_open_container_identifiers,
+                    left_open_identifiers=(
+                        frozenset() if command_plans or steps else left_open_identifiers
+                    ),
+                    maximum_expanded_states=self.maximum_expanded_states,
+                ).find_plan()
+                if result is None or not result.plan.steps:
+                    return None
+                steps += result.plan.steps
+                current = result.final_state.drop_deeds_until(moment=result.final_state)
+            command_plans.append(CommandPlan(steps=steps))
         return InstructionPlan(commands=tuple(command_plans))
 
     def plan_until_done(

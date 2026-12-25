@@ -142,6 +142,11 @@ class CommandResourceKey(StrEnum):
     The patterns that turn a command into a polite request.
     """
 
+    ANY_ORDER_PATTERNS = "any_order_patterns"
+    """
+    The patterns that ask for two commands without an order.
+    """
+
     OFFICIAL_CONNECTOR = "official_connector"
     """
     What joins two commands in the official style.
@@ -2065,6 +2070,12 @@ class CommandCatalog:
     ``{command}``.
     """
 
+    any_order_patterns: tuple[str, ...]
+    """
+    What asks for two commands in whichever order is shortest, with their texts in place
+    of ``{first}`` and ``{second}``.
+    """
+
     official_connector: str
     """
     What joins two commands in the official style.
@@ -2146,6 +2157,7 @@ class CommandCatalog:
             ),
             household_templates=read_templates(CommandResourceKey.HOUSEHOLD_TEMPLATES),
             polite_requests=tuple(data[CommandResourceKey.POLITE_REQUESTS]),
+            any_order_patterns=tuple(data[CommandResourceKey.ANY_ORDER_PATTERNS]),
             official_connector=data[CommandResourceKey.OFFICIAL_CONNECTOR],
             connectors=tuple(data[CommandResourceKey.CONNECTORS]),
             sentence_connectors=tuple(data[CommandResourceKey.SENTENCE_CONNECTORS]),

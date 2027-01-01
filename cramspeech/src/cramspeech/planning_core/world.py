@@ -146,6 +146,18 @@ class HouseholdItemNode:
             for name in (self.identifier, self.label, *self.category_labels)
         )
 
+    def find_kinds(self, *, word: str) -> tuple[str, ...]:
+        """
+        :param word: A word a person names the item by.
+        :return: The word and the more general words for the item in lower case, the
+            narrowest first, which leaves out what the word does not tell.
+        """
+        kinds = tuple(kind.casefold() for kind in (self.label, *self.category_labels))
+        spoken_kind = word.casefold()
+        if spoken_kind not in kinds:
+            return (spoken_kind,)
+        return kinds[kinds.index(spoken_kind) :]
+
 
 @dataclass(frozen=True, kw_only=True)
 class PlaceNode(HouseholdItemNode):

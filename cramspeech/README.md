@@ -228,8 +228,15 @@ print(conversation.plan_turn.plan.to_python_text())
   `{"rooms": [{"name": "kitchen_1", "places": [{"name": "fridge_1", "open": false}]}]}`. `rooms` is
   empty if nothing matches, `more_matches` counts what is left out, and an answer about objects
   names what the robot holds in `holding`. An answer without the object names the closed places the
-  robot has not looked into yet in `not_looked_in`. A model trained on the earlier text answers has to be
+  robot has not looked into yet in `not_looked_in`, the likeliest first. A model trained on the earlier text answers has to be
   trained again.
+- `PlaceReasoner` infers that order. It asks with four EQL queries what speaks for each place: such
+  objects are kept in this furniture, nothing speaks against it, they are used in this room, or
+  one of the same kind is in sight there. `rank_unsearched_containers` of a `WorldQueryEngine`
+  returns the places with this evidence. The general facts are in
+  [`household_knowledge.json`](src/cramspeech/planning_core/resources/household_knowledge.json),
+  which the dataset generator uses too, so training and the robot follow the same facts. Add a fact
+  there to teach both where something is kept.
 - If a plan does not finish the instruction, `plan_model.continue_conversation(conversation=...,
   response=..., snapshot=...)` gives the model the reason as a `PlanResponse` and returns the
   conversation with the next plan. The model reads `not_possible` (a check refused the plan),
@@ -287,8 +294,8 @@ gpsr-export-dataset --archive-directory data/procthor_houses/_archives \
   whether or not the map is right, since a model cannot know that before it has asked. Then they
   ask for what else the plan needs. No conversation has more than 8 turns of queries.
 - The robot looks for an object that is not on the map itself, in at most three places with one
-  plan each, and then asks the operator. `search_rules` in `plan_dataset/resources/commands.yaml`
-  says which furniture is worth a look. It also asks which of several objects *the* object is, and
+  plan each, and then asks the operator. `PlaceReasoner` says
+  which furniture is worth a look and in which order. It also asks which of several objects *the* object is, and
   where to put something away. If the operator does not know either, it says that it did not find
   the object.
 - The robot does commands in the order they are said, also the two of "A and B": it finishes A

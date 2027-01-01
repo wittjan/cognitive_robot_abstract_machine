@@ -23,6 +23,7 @@ from typing_extensions import (
     Generic,
     Iterable,
     Iterator,
+    Sequence,
     TypeVar,
 )
 
@@ -69,6 +70,7 @@ from cramspeech.plan_dataset.simulation import (
     SymbolicState,
     TruthOracle,
 )
+from cramspeech.planning_core.eql import WorldQueryEngine
 from cramspeech.planning_core.plan_language import (
     InstructionPlan,
     PersonName,
@@ -545,18 +547,43 @@ class CommandBinder:
         ]
         return self.random_number_generator.choice(options) if options else None
 
-    def likely_containers(self, *, item: ObjectNode) -> tuple[str, ...]:
+    def create_query_engine(self) -> WorldQueryEngine:
         """
-        :param item: An object the map does not show.
+        :return: What answers the queries of a planner at the present moment.
+        """
+        return WorldQueryEngine.from_snapshot(
+            snapshot=self.state.to_believed_snapshot(world_graph=self.world_graph)
+        )
+
+    def find_suited_places(self, *, kinds: Sequence[str]) -> frozenset[str]:
+        """
+        :param kinds: The kinds of an object in lower case, the narrowest first.
+        :return: The places that nothing known about the object speaks against.
+        """
+        engine = self.create_query_engine()
+        return frozenset(
+            assessment.place_identifier
+            for assessment in engine.place_reasoner.rank_places(
+                kinds=kinds,
+                places=engine.place_views,
+                visible_items=engine.item_views,
+            )
+            if assessment.is_suited
+        )
+
+    def find_likely_containers(self, *, kinds: Sequence[str]) -> tuple[str, ...]:
+        """
+        :param kinds: The kinds in lower case of an object the map does not show, the
+            narrowest first.
         :return: The closed furniture in which it is worth looking for the object, in the
-            order of the world.
+            order a query names it.
         """
         return tuple(
-            place.identifier
-            for place in self.world_graph.places
-            if PlaceCapability.OPENABLE in place.capabilities
-            and place.identifier not in self.state.open_containers
-            and self.catalog.search_rules.is_likely_in(item=item, container=place)
+            assessment.place_identifier
+            for assessment in self.create_query_engine().rank_unsearched_containers(
+                kinds=kinds
+            )
+            if assessment.is_suited
         )
 
     def choose_spoken_place(

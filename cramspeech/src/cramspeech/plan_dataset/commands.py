@@ -172,21 +172,6 @@ class CommandResourceKey(StrEnum):
     The fillers a speaker says before the sentence.
     """
 
-    SEARCH_RULES = "search_rules"
-    """
-    Where the robot looks for an object nobody located.
-    """
-
-    FITTING_CONTAINERS = "fitting_containers"
-    """
-    The furniture for the objects of each type or category.
-    """
-
-    UNFITTING_CONTAINERS = "unfitting_containers"
-    """
-    The furniture that is only for those objects, or for no object to fetch.
-    """
-
     STANDS_ALONE = "stands_alone"
     """
     Whether a template is a whole instruction that no other command joins.
@@ -1468,9 +1453,7 @@ class AskedPlaceMeaning(PlaceMeaning):
         draft.question = f"Where should I put the {words}?"
         draft.operator_answer = location.describe_position()
         return not location.is_openable or any(
-            binder.catalog.search_rules.is_likely_in(
-                item=item, container=binder.world_graph.places_by_identifier[identifier]
-            )
+            identifier in binder.find_suited_places(kinds=item.find_kinds(word=words))
             for item in binder.world_graph.objects
             if item.identifier in place_goal.object_identifiers
         )
@@ -1654,8 +1637,8 @@ class UnlocatedObjectMeaning(Meaning):
                     replace(assumed, place_identifier=container, is_enclosed=True),
                 ),
             )
-            for container in binder.likely_containers(
-                item=(*real_objects, binder.changed_object)[0]
+            for container in binder.find_likely_containers(
+                kinds=(*real_objects, binder.changed_object)[0].find_kinds(word=words)
             )
         ]
         if mapped_object is not None:
@@ -1965,46 +1948,9 @@ class CommandTemplate:
 
 
 @dataclass(frozen=True, kw_only=True)
-class SearchRules:
-    """
-    In which furniture that opens the robot looks for an object nobody located.
-    """
-
-    fitting_containers: dict[str, tuple[str, ...]]
-    """
-    The furniture for the objects of a type or category, by its words.
-    """
-
-    unfitting_containers: tuple[str, ...]
-    """
-    The furniture in which the robot looks for no other object.
-    """
-
-    def is_likely_in(self, *, item: HouseholdItemNode, container: PlaceNode) -> bool:
-        """
-        :param item: An object.
-        :param container: Furniture that opens.
-        :return: Whether it is worth looking for the object there.
-        """
-        fitting = [
-            label
-            for name in item.names
-            for label in self.fitting_containers.get(name, ())
-        ]
-        if fitting:
-            return container.label in fitting
-        return container.label not in self.unfitting_containers
-
-
-@dataclass(frozen=True, kw_only=True)
 class CommandCatalog:
     """
     All templates, follow-ups and word lists of the official commands.
-    """
-
-    search_rules: SearchRules
-    """
-    Where the robot looks for an object nobody located.
     """
 
     words: dict[str, tuple[str, ...]]
@@ -2112,19 +2058,7 @@ class CommandCatalog:
             name: CommandTemplate.from_json(data=template)
             for name, template in data[key].items()
         }
-        search_rules = data[CommandResourceKey.SEARCH_RULES]
         return cls(
-            search_rules=SearchRules(
-                fitting_containers={
-                    category: tuple(labels)
-                    for category, labels in search_rules[
-                        CommandResourceKey.FITTING_CONTAINERS
-                    ].items()
-                },
-                unfitting_containers=tuple(
-                    search_rules[CommandResourceKey.UNFITTING_CONTAINERS]
-                ),
-            ),
             words={
                 slot: tuple(words)
                 for slot, words in data[CommandResourceKey.WORDS].items()

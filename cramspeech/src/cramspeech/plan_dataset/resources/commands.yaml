@@ -20,16 +20,6 @@
 #   answer             answers the question of a person
 #   refusal            asks for something the robot cannot do
 
-# Where the robot looks for an object that neither the sentence nor the map locates. It
-# looks for the types and categories of fitting_containers only there, and for any other
-# object in all furniture that opens except unfitting_containers.
-search_rules:
-  fitting_containers:
-    food: [fridge]
-    egg: [fridge]
-    wine bottle: [fridge]
-  unfitting_containers: [fridge, microwave, washing machine, tumble dryer]
-
 words:
   takeVerb: [take, get, grasp, fetch]
   placeVerb: [put, place]

@@ -11,6 +11,8 @@ import pytest
 from cramspeech.planning_core.eql import AnswerKey, EqlQuery, WorldQueryEngine
 from cramspeech.planning_core.world import (
     HouseholdItemNode,
+    PlaceCapability,
+    PlaceNode,
     WorldGraph,
     WorldSnapshot,
 )
@@ -499,6 +501,80 @@ def test_answer_without_an_object_names_the_closed_places_still_to_look_into(
 
     assert answer.get(AnswerKey.NOT_LOOKED_IN) == not_looked_in
     assert set(not_looked_in or ()) <= engine.revealed_location_identifiers
+
+
+def test_places_to_look_into_are_named_from_the_likeliest_on(
+    world_graph: WorldGraph,
+) -> None:
+    """
+    The fridge comes before the dresser for a fruit and after it for a book, and the
+    order of the map counts if the query looks for several kinds.
+    """
+    dresser = PlaceNode(
+        identifier="dresser_1",
+        label="dresser",
+        room_identifier="bedroom_1",
+        capabilities=frozenset({PlaceCapability.OPENABLE}),
+    )
+    fridge = world_graph.places_by_identifier["fridge_1"]
+    engine = WorldQueryEngine(
+        world_graph=replace(
+            world_graph, places=(dresser, *world_graph.places), objects=()
+        )
+    )
+    either_word = EqlQuery(
+        eql="an(entity(item).where("
+        "or_(contains(item.names, 'banana'), contains(item.names, 'milk'))))"
+    )
+
+    named_places = {
+        query: json.loads(engine.answer_query(query=query).text)[
+            AnswerKey.NOT_LOOKED_IN
+        ]
+        for query in (
+            EqlQuery.from_object_word(word="Banana"),
+            EqlQuery.from_object_word(word="book"),
+            either_word,
+        )
+    }
+
+    assert list(named_places.values()) == [
+        [fridge.identifier, dresser.identifier],
+        [dresser.identifier, fridge.identifier],
+        [dresser.identifier, fridge.identifier],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("eql", "object_word"),
+    [
+        ("an(entity(item).where(contains(item.names, 'Milk')))", "milk"),
+        (
+            "an(entity(item).where(contains(item.names, 'milk'), "
+            "contains(item.room.names, 'kitchen')))",
+            "milk",
+        ),
+        (
+            "an(entity(item).where(contains(item.names, 'cup'), "
+            "not_(contains(item.names, 'mug'))))",
+            "cup",
+        ),
+        (
+            "an(entity(item).where(or_(contains(item.names, 'cup'), "
+            "contains(item.names, 'mug'))))",
+            None,
+        ),
+        ("an(entity(item).where(contains(item.place.names, 'table')))", None),
+        ("an(entity(item))", None),
+    ],
+)
+def test_query_names_the_one_object_it_looks_for(
+    eql: str, object_word: str | None
+) -> None:
+    """
+    Words for rooms, places and excluded objects are no words for the object.
+    """
+    assert EqlQuery(eql=eql).object_word == object_word
 
 
 def test_engine_that_goes_on_knows_the_rooms_and_places_read_before(

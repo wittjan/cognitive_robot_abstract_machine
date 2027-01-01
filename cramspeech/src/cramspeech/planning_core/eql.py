@@ -25,8 +25,9 @@ from krrood.entity_query_language.factories import (
 from krrood.entity_query_language.query.query import Entity
 from krrood.patterns.caching import memoize
 from krrood.patterns.classproperty import classproperty
-from typing_extensions import Any, Callable
+from typing_extensions import Any, Callable, Sequence
 
+from cramspeech.planning_core.place_reasoning import PlaceAssessment, PlaceReasoner
 from cramspeech.planning_core.world import (
     PlaceCapability,
     RoomNode,
@@ -194,6 +195,45 @@ class EqlQuery:
             if self.eql.startswith(f"an(entity({variable})")
         )
 
+    @property
+    def object_word(self) -> str | None:
+        """
+        The word a well formed query looks for an object by, in lower case, or none if it
+        names no object or several.
+        """
+        tree = ast.parse(self.eql, mode="eval")
+        excluded_nodes = {
+            part
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == not_.__name__
+            for part in ast.walk(node)
+        }
+        words = {
+            word.casefold()
+            for node in ast.walk(tree)
+            if node not in excluded_nodes
+            for word in self.read_object_words(node=node)
+        }
+        return words.pop() if len(words) == 1 else None
+
+    @staticmethod
+    def read_object_words(*, node: ast.AST) -> tuple[str, ...]:
+        """
+        :param node: A part of a well formed query.
+        :return: The word the part compares with the names of an item, if it does so.
+        """
+        match node:
+            case ast.Call(
+                args=[
+                    ast.Attribute(value=ast.Name(id=QueryVariable.ITEM), attr="names"),
+                    ast.Constant(value=word),
+                ]
+            ):
+                return (word,)
+        return ()
+
 
 # %% views
 @dataclass(frozen=True, kw_only=True)
@@ -210,6 +250,11 @@ class PlaceView:
     names: frozenset[str]
     """
     The words a query finds the place by, in lower case.
+    """
+
+    label: str
+    """
+    The words for its type, such as ``side table``.
     """
 
     room: RoomNode
@@ -290,7 +335,7 @@ class AnswerKey(StrEnum):
 
     NOT_LOOKED_IN = "not_looked_in"
     """
-    The closed places that may hold an item nothing matches.
+    The closed places that may hold an item nothing matches, the likeliest first.
     """
 
     HOLDING = "holding"
@@ -363,6 +408,11 @@ class WorldQueryEngine:
     How many matches one answer names at most.
     """
 
+    place_reasoner: PlaceReasoner = field(default_factory=PlaceReasoner)
+    """
+    Infers where an object nobody sees probably is.
+    """
+
     revealed_location_identifiers: set[str] = field(default_factory=set)
     """
     The rooms and places that the answers so far have named.
@@ -418,6 +468,7 @@ class WorldQueryEngine:
             PlaceView(
                 identifier=place.identifier,
                 names=place.names,
+                label=place.label,
                 room=self.world_graph.rooms_by_identifier[place.room_identifier],
                 capabilities=place.capabilities,
                 is_open=place.identifier in self.open_containers,
@@ -443,17 +494,47 @@ class WorldQueryEngine:
         )
 
     @cached_property
-    def unsearched_containers(self) -> tuple[str, ...]:
+    def unsearched_containers(self) -> tuple[PlaceView, ...]:
         """
         The closed places the robot has not looked into, in the order of the world
         graph.
         """
         return tuple(
-            place.identifier
+            place
             for place in self.place_views
             if PlaceCapability.OPENABLE in place.capabilities
             and not place.is_open
             and place.identifier not in self.searched_containers
+        )
+
+    def rank_unsearched_containers(
+        self, *, kinds: Sequence[str]
+    ) -> tuple[PlaceAssessment, ...]:
+        """
+        :param kinds: The kinds in lower case of an object the robot does not see, the
+            narrowest first.
+        :return: The closed places the robot has not looked into, the likeliest first.
+        """
+        return self.place_reasoner.rank_places(
+            kinds=kinds,
+            places=self.unsearched_containers,
+            visible_items=self.item_views,
+        )
+
+    def name_places_to_search(self, *, query: EqlQuery) -> tuple[str, ...]:
+        """
+        :param query: A well formed query for items that nothing matches.
+        :return: The identifiers of the closed places the robot has not looked into, the
+            likeliest first if the query looks for one kind of object.
+        """
+        word = query.object_word
+        if word is None:
+            return tuple(place.identifier for place in self.unsearched_containers)
+        return tuple(
+            assessment.place_identifier
+            for assessment in self.rank_unsearched_containers(
+                kinds=self.place_reasoner.knowledge.find_kinds(word=word)
+            )
         )
 
     def answer_query(self, *, query: EqlQuery) -> WorldQueryResult:
@@ -477,7 +558,7 @@ class WorldQueryEngine:
         if len(matches) > len(shown):
             answer[AnswerKey.MORE_MATCHES] = len(matches) - len(shown)
         unsearched_containers = (
-            self.unsearched_containers
+            self.name_places_to_search(query=query)
             if query.variable is QueryVariable.ITEM and not matches
             else ()
         )
